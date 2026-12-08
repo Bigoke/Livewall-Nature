@@ -3,6 +3,7 @@ name: Build Windvale APK
 on:
   push:
     branches: [ main ]
+    paths-ignore: [ "taxi-live/**", ".github/workflows/taxi.yml" ]
   workflow_dispatch:
 
 permissions:
