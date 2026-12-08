@@ -99,6 +99,8 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
             if (intent != null) open(intent)
             intent != null
         }
+        previewScene.instantDrag = true
+        previewScene.onBalloonMoved = { slot, fx, fy -> ShortcutStore.move(prefs, slot, fx, fy) }
         previewScene.setShortcuts(ShortcutStore.load(prefs))
         applyToPreview()
         previewScene.setWeather(WeatherRepository.load(prefs))
@@ -134,7 +136,9 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
         }
         if (key == ShortcutStore.KEY) {
             shortcutIcons.clear()
-            previewScene.setShortcuts(ShortcutStore.load(prefs))
+            previewScene.instantDrag = true
+        previewScene.onBalloonMoved = { slot, fx, fy -> ShortcutStore.move(prefs, slot, fx, fy) }
+        previewScene.setShortcuts(ShortcutStore.load(prefs))
             refreshShortcuts()
             return
         }
@@ -561,6 +565,7 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
     private fun shortcutsCard(): View {
         val card = card()
         card.addView(label("Float up to four apps in the sky: WhatsApp, your phone, anything. Tap a balloon to open it.", 12.5f, SUB))
+        card.addView(label("Move a balloon: drag it in the preview above. On your home screen, hold it for a moment, then drag.", 12.5f, SUB), lp(match, wrap, dp(6f)))
         val perm = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(CARD2, 14f)
@@ -714,6 +719,14 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
         box.addView(choiceRow(listOf("s" to "Small", "m" to "Medium", "l" to "Large"), sc.size) { sc = sc.copy(size = it) }, lp(match, wrap, dp(8f)))
         heading("Movement")
         box.addView(choiceRow(listOf("float" to "Drift around", "still" to "Stay in place"), sc.motion) { sc = sc.copy(motion = it) }, lp(match, wrap, dp(8f)))
+        if (sc.px >= 0f) {
+            val keepX = sc.px
+            val keepY = sc.py
+            heading("Position")
+            box.addView(choiceRow(listOf("keep" to "Where I put it", "auto" to "Automatic"), "keep") {
+                sc = if (it == "auto") sc.copy(px = -1f, py = -1f) else sc.copy(px = keepX, py = keepY)
+            }, lp(match, wrap, dp(8f)))
+        }
         syncFields()
 
         val scroll = ScrollView(this).apply { addView(box) }
@@ -803,6 +816,15 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
         card.addView(divider())
         card.addView(switchRow("Hot-air balloons", "Drift by now and then. Tap one to fire the burner", prefs.getBoolean(Prefs.HOT_AIR, true)) {
             prefs.edit().putBoolean(Prefs.HOT_AIR, it).apply()
+        }.first)
+        card.addView(switchRow("Old man on his bicycle", "Pedals past now and then. Give him a push; three pushes and he tumbles", prefs.getBoolean(Prefs.CYCLIST, true)) {
+            prefs.edit().putBoolean(Prefs.CYCLIST, it).apply()
+        }.first)
+        card.addView(switchRow("Crocodile", "Lurks in the lake and sometimes takes a duck. Tap it to send it under", prefs.getBoolean(Prefs.CROC, true)) {
+            prefs.edit().putBoolean(Prefs.CROC, it).apply()
+        }.first)
+        card.addView(switchRow("African fish eagle", "Circles high and sometimes snatches a bird. Tap it to make it let go", prefs.getBoolean(Prefs.EAGLE, true)) {
+            prefs.edit().putBoolean(Prefs.EAGLE, it).apply()
         }.first)
         return card
     }

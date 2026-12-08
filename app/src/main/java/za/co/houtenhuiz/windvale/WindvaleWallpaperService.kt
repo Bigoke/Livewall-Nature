@@ -54,6 +54,7 @@ class WindvaleWallpaperService : WallpaperService() {
             icons = ShortcutIcons(this@WindvaleWallpaperService)
             scene.iconFor = { icons.icon(it) }
             scene.onLaunch = { ShortcutLauncher.launch(this@WindvaleWallpaperService, it) }
+            scene.onBalloonMoved = { slot, fx, fy -> ShortcutStore.move(prefs, slot, fx, fy) }
             scene.setShortcuts(ShortcutStore.load(prefs))
             applySettings()
             scene.setWeather(WeatherRepository.load(prefs))

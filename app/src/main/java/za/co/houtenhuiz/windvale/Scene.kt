@@ -30,6 +30,10 @@ class Scene {
     var onHaptic: ((Haptics.Kind) -> Unit)? = null
     var onLaunch: ((Shortcut) -> Boolean)? = null
     var iconFor: ((Shortcut) -> Bitmap?)? = null
+    /** Called when the user drops a balloon somewhere new (slot, x and y as fractions of the screen). */
+    var onBalloonMoved: ((Int, Float, Float) -> Unit)? = null
+    /** In the settings preview balloons can be dragged straight away. */
+    var instantDrag = false
     var lockScreen = false
 
     private val worldW = 1000f
@@ -108,6 +112,11 @@ class Scene {
     private var flockTY = 350f
     private var flockTimer = 10f
     private var behaviourClock = 0f
+    private val cyclist = Cyclist()
+    private val croc = Crocodile()
+    private val eagle = Eagle()
+    private val pendingDucks = ArrayList<Float>()
+    private val pendingBirds = ArrayList<Float>()
 
     // Sky things
     private class Cloud(var x: Float, val y: Float, val puffs: FloatArray, val speed: Float) {
@@ -181,6 +190,9 @@ class Scene {
     private var grabTicks = 0f
     private var grabMoved = 0f
     private var lastMoveT = 0L
+    private var dragBalloon: ShortcutBalloon? = null
+    private var dragOffX = 0f
+    private var dragOffY = 0f
 
     // ---------------------------------------------------------------- setup
 
@@ -250,8 +262,13 @@ class Scene {
         val n = shortcuts.size
         for ((i, s) in shortcuts.withIndex()) {
             val b = old[i]?.also { it.shortcut = s } ?: ShortcutBalloon(s, i)
-            b.anchorX = if (n == 1) 760f else 190f + 620f * i / max(1, n - 1)
-            b.anchorY = worldH * (0.43f + 0.05f * ((i % 2) * 2 - 1) * 0.5f)
+            if (s.px >= 0f && s.py >= 0f) {
+                b.anchorX = s.px * worldW
+                b.anchorY = s.py * worldH
+            } else {
+                b.anchorX = if (n == 1) 760f else 190f + 620f * i / max(1, n - 1)
+                b.anchorY = worldH * (0.43f + 0.05f * ((i % 2) * 2 - 1) * 0.5f)
+            }
             if (b.x == 0f) {
                 b.x = b.anchorX
                 b.y = b.anchorY
@@ -448,6 +465,10 @@ class Scene {
                 spawnRipple(a.x - cos(a.yaw) * 30.0, a.y + 4f, 40f * a.scale, 1.2f, 0.5f, 0f)
             }
         }
+        updateCyclist(dt)
+        updateCroc(dt)
+        updateEagle(dt)
+        updateRespawns(dt)
         behaviourClock -= dt
         if (behaviourClock <= 0f) {
             behaviourClock = 0.5f
@@ -467,6 +488,268 @@ class Scene {
         }
         updatePrecip(dt, windEff)
         updateLightning(dt)
+    }
+
+    // ---------------------------------------------------------------- characters
+
+    private fun updateCyclist(dt: Float) {
+        val f = World.FACTOR[World.MEADOW].toDouble()
+        if (!settings.cyclist) {
+            cyclist.active = false
+            return
+        }
+        cyclist.update(dt)
+        if (!cyclist.active && cyclist.cooldown <= 0f) {
+            val d = if (rnd.nextBoolean()) 1f else -1f
+            cyclist.start(if (d > 0f) -140f else 1140f, camEff * f, d)
+        }
+        if (cyclist.active) {
+            val gTop = world.groundTop(cyclist.x, worldH)
+            cyclist.y = lerp(gTop + 46f, lakeTop - 8f, 0.55f)
+            val sx = cyclist.x - camEff * f
+            if (sx < -320.0 || sx > 1320.0) {
+                cyclist.active = false
+                cyclist.cooldown = 45f + rnd.nextFloat() * 75f
+            }
+        }
+    }
+
+    private fun updateCroc(dt: Float) {
+        val c = croc
+        if (!settings.croc) {
+            c.state = Crocodile.State.HIDDEN
+            c.rise = 0f
+            c.prey = null
+            c.caught = null
+            return
+        }
+        c.swim += dt
+        c.timer -= dt
+        val k = waterScale(c.y)
+        when (c.state) {
+            Crocodile.State.HIDDEN -> {
+                c.rise = approach(c.rise, 0f, 3f, dt)
+                if (c.timer <= 0f) {
+                    c.x = camEff + 160.0 + rnd.nextFloat() * 680.0
+                    c.y = swanTop + 30f + rnd.nextFloat() * max(10f, swanBottom - swanTop - 30f)
+                    c.dir = if (rnd.nextBoolean()) 1f else -1f
+                    c.state = Crocodile.State.LURK
+                    c.timer = 6f + rnd.nextFloat() * 6f
+                    c.caught = null
+                    spawnRipple(c.x, c.y, 90f * k, 1.4f, 0.6f, 0f)
+                }
+            }
+            Crocodile.State.LURK -> {
+                c.rise = approach(c.rise, 1f, 1.2f, dt)
+                c.jaw = approach(c.jaw, 0f, 6f, dt)
+                c.x += (c.dir * 6f * dt).toDouble()
+                if (c.timer <= 0f) {
+                    val duck = water.filter { it.species == Species.DUCK && (it.x - camEff) in 0.0..1000.0 && abs(it.x - c.x) < 700.0 }
+                        .minByOrNull { abs(it.x - c.x) }
+                    if (duck != null && rnd.nextFloat() < 0.7f) {
+                        c.prey = duck
+                        c.state = Crocodile.State.STALK
+                        c.timer = 16f
+                    } else if (rnd.nextFloat() < 0.35f) {
+                        c.state = Crocodile.State.DIVE
+                        c.timer = 1.6f
+                    } else {
+                        c.timer = 5f
+                    }
+                }
+            }
+            Crocodile.State.STALK -> {
+                val p = c.prey
+                if (p == null || p !in water || c.timer <= 0f) {
+                    c.prey = null
+                    c.state = Crocodile.State.LURK
+                    c.timer = 4f
+                } else {
+                    c.rise = approach(c.rise, 0.8f, 1.5f, dt)
+                    val head = c.x + c.dir * 150.0 * k
+                    val want = if (p.x > c.x) 1f else -1f
+                    if (want != c.dir && abs(p.x - c.x) > 60.0) c.dir = want
+                    val dx = (p.x - head).toFloat()
+                    c.x += (Math.signum(dx) * min(abs(dx), 40f * dt)).toDouble()
+                    c.y = approach(c.y, p.y, 0.8f, dt)
+                    if (abs(dx) < 34f && abs(p.y - c.y) < 26f) {
+                        c.state = Crocodile.State.LUNGE
+                        c.timer = 0.75f
+                    }
+                }
+            }
+            Crocodile.State.LUNGE -> {
+                val elapsed = 0.75f - c.timer
+                c.rise = approach(c.rise, 1.9f, 9f, dt)
+                c.jaw = if (elapsed < 0.36f) approach(c.jaw, 1f, 14f, dt) else approach(c.jaw, 0f, 20f, dt)
+                val p = c.prey
+                if (elapsed >= 0.4f && c.caught == null && p != null && p in water) {
+                    c.caught = p
+                    water.remove(p)
+                    pendingDucks += 30f + rnd.nextFloat() * 20f
+                    val head = c.x + c.dir * 150.0 * k
+                    spawnRipple(head, c.y, 140f * k, 1.6f, 1f, 0f)
+                    spawnRipple(head, c.y, 90f * k, 1.3f, 0.8f, 0.15f)
+                    for (o in water) if (abs(o.x - head) < 400.0) o.startle(head)
+                }
+                if (c.timer <= 0f) {
+                    c.state = Crocodile.State.SINK
+                    c.timer = 1.8f
+                }
+            }
+            Crocodile.State.SINK -> {
+                c.rise = approach(c.rise, -0.6f, 2.2f, dt)
+                c.jaw = approach(c.jaw, 0f, 8f, dt)
+                if (rnd.nextFloat() < dt * 6f) spawnRipple(c.x + (rnd.nextFloat() - 0.5f) * 200.0 * k, c.y, 60f * k, 1.2f, 0.6f, 0f)
+                if (c.timer <= 0f) {
+                    c.state = Crocodile.State.HIDDEN
+                    c.timer = 35f + rnd.nextFloat() * 40f
+                    c.caught = null
+                    c.prey = null
+                }
+            }
+            Crocodile.State.DIVE -> {
+                c.rise = approach(c.rise, -0.6f, 4f, dt)
+                c.jaw = approach(c.jaw, 0f, 10f, dt)
+                if (c.timer <= 0f) {
+                    c.state = Crocodile.State.HIDDEN
+                    c.timer = 12f + rnd.nextFloat() * 18f
+                    c.prey = null
+                }
+            }
+        }
+        if (c.state != Crocodile.State.HIDDEN) {
+            val sx = c.x - camEff
+            if (sx < -320.0 || sx > 1320.0) {
+                c.state = Crocodile.State.HIDDEN
+                c.rise = 0f
+                c.timer = 15f + rnd.nextFloat() * 20f
+                c.prey = null
+            }
+        }
+    }
+
+    private fun updateEagle(dt: Float) {
+        val e = eagle
+        if (!settings.eagle) {
+            if (e.state != Eagle.State.AWAY) {
+                e.carried?.let { birds += it }
+                e.carried = null
+                e.state = Eagle.State.AWAY
+            }
+            return
+        }
+        e.timer -= dt
+        e.flap += dt * (if (e.amp > 0.6f) 7.5f else 2.5f)
+        when (e.state) {
+            Eagle.State.AWAY -> if (e.timer <= 0f && birds.size >= 2) {
+                e.x = if (rnd.nextBoolean()) -160f else 1160f
+                e.y = worldH * 0.05f
+                e.vx = if (e.x < 0f) 120f else -120f
+                e.vy = 30f
+                e.circleX = 300f + rnd.nextFloat() * 400f
+                e.circleY = worldH * (0.14f + rnd.nextFloat() * 0.1f)
+                e.angle = 0f
+                e.state = Eagle.State.SOAR
+                e.timer = 7f + rnd.nextFloat() * 6f
+            }
+            Eagle.State.SOAR -> {
+                e.angle += 0.45f * dt
+                val tx = e.circleX + cos(e.angle) * 210f
+                val ty = e.circleY + sin(e.angle) * 70f
+                var dx = (tx - e.x) * 1.1f
+                var dy = (ty - e.y) * 1.1f
+                val m = hypot(dx, dy)
+                if (m > 170f) { dx = dx / m * 170f; dy = dy / m * 170f }
+                e.vx = approach(e.vx, dx, 1.2f, dt)
+                e.vy = approach(e.vy, dy, 1.2f, dt)
+                e.amp = approach(e.amp, 0.22f, 2f, dt)
+                if (e.timer <= 0f) {
+                    val candidates = birds.filter { it.scatter <= 0f }
+                    val p = if (candidates.isNotEmpty()) candidates[rnd.nextInt(candidates.size)] else null
+                    if (p != null && rnd.nextFloat() < 0.75f) {
+                        e.prey = p
+                        e.state = Eagle.State.DIVE
+                        e.timer = 4.5f
+                    } else {
+                        e.state = Eagle.State.FLEE
+                    }
+                }
+            }
+            Eagle.State.DIVE -> {
+                val p = e.prey
+                if (p == null || p !in birds || e.timer <= 0f) {
+                    e.prey = null
+                    e.state = Eagle.State.FLEE
+                } else {
+                    val dx = p.x.toFloat() - e.x
+                    val dy = p.y - e.y
+                    val d = max(hypot(dx, dy), 1f)
+                    e.vx = approach(e.vx, dx / d * 560f, 4f, dt)
+                    e.vy = approach(e.vy, dy / d * 560f, 4f, dt)
+                    e.amp = approach(e.amp, 0.12f, 6f, dt)
+                    if (d < 260f) {
+                        for (o in birds) if (o !== p && o.scatter <= 0f) {
+                            val ox = o.x.toFloat() - e.x
+                            val oy = o.y - e.y
+                            val od = max(hypot(ox, oy), 1f)
+                            o.vx = ox / od * 380f
+                            o.vy = oy / od * 380f - 100f
+                            o.scatter = 1.6f
+                        }
+                    }
+                    if (d < 28f) {
+                        birds.remove(p)
+                        e.carried = p
+                        e.prey = null
+                        pendingBirds += 25f + rnd.nextFloat() * 20f
+                        e.state = Eagle.State.CARRY
+                    }
+                }
+            }
+            Eagle.State.CARRY -> {
+                e.vx = approach(e.vx, e.face * 260f, 1.5f, dt)
+                e.vy = approach(e.vy, -130f, 1.5f, dt)
+                e.amp = approach(e.amp, 1f, 4f, dt)
+            }
+            Eagle.State.FLEE -> {
+                e.vx = approach(e.vx, e.face * 300f, 1.5f, dt)
+                e.vy = approach(e.vy, -240f, 1.5f, dt)
+                e.amp = approach(e.amp, 1f, 4f, dt)
+            }
+        }
+        if (e.state != Eagle.State.AWAY) {
+            e.x += e.vx * dt
+            e.y += e.vy * dt
+            if (abs(e.vx) > 8f) e.face = approach(e.face, if (e.vx > 0f) 1f else -1f, 4f, dt)
+            val gone = e.x < -300f || e.x > 1300f || e.y < -250f
+            if (gone && (e.state == Eagle.State.CARRY || e.state == Eagle.State.FLEE)) {
+                e.state = Eagle.State.AWAY
+                e.carried = null
+                e.timer = 60f + rnd.nextFloat() * 90f
+            }
+        }
+    }
+
+    private fun updateRespawns(dt: Float) {
+        for (i in pendingDucks.indices.reversed()) {
+            pendingDucks[i] -= dt
+            if (pendingDucks[i] <= 0f) {
+                pendingDucks.removeAt(i)
+                if (water.count { it.species == Species.DUCK } < settings.ducks) water += spawn(Species.DUCK, initial = false)
+            }
+        }
+        for (i in pendingBirds.indices.reversed()) {
+            pendingBirds[i] -= dt
+            if (pendingBirds[i] <= 0f) {
+                pendingBirds.removeAt(i)
+                if (birds.size < settings.birds) {
+                    val b = spawn(Species.BIRD, initial = false)
+                    b.x = (if (rnd.nextBoolean()) -60.0 else 1060.0)
+                    birds += b
+                }
+            }
+        }
     }
 
     /** Foxes hunt rabbits (never catching them) and bucks chase foxes off. */
@@ -741,11 +1024,31 @@ class Scene {
                 downY = e.y
                 downT = e.eventTime
                 lastMoveT = e.eventTime
-                grabbed = millAt(wx, wy)
+                dragBalloon = balloons.lastOrNull { it.bounds.contains(wx, wy) }
+                dragBalloon?.let {
+                    dragOffX = it.anchorX - wx
+                    dragOffY = it.anchorY - wy
+                }
+                grabbed = if (dragBalloon == null) millAt(wx, wy) else null
                 grabbed?.let { grabAngle = millAngle(it, wx, wy); grabTicks = 0f; grabMoved = 0f }
             }
             MotionEvent.ACTION_MOVE -> {
                 tracker?.addMovement(e)
+                val db = dragBalloon
+                if (db != null) {
+                    val held = e.eventTime - downT
+                    val moved = hypot(e.x - downX, e.y - downY) / u
+                    // Hold briefly (or drag straight away in the preview), then move
+                    if (!db.dragging && moved > 18f && (instantDrag || held > 280L)) {
+                        db.dragging = true
+                        onHaptic?.invoke(Haptics.Kind.TAP)
+                    }
+                    if (db.dragging) {
+                        db.anchorX = (wx + dragOffX).coerceIn(70f, worldW - 70f)
+                        db.anchorY = (wy + dragOffY).coerceIn(worldH * 0.06f, worldH * 0.9f)
+                    }
+                    return true
+                }
                 val g = grabbed
                 if (g != null) {
                     val a = millAngle(g, wx, wy)
@@ -776,6 +1079,14 @@ class Scene {
                     vy = vt.yVelocity / u
                     vt.recycle()
                 }
+                val db = dragBalloon
+                dragBalloon = null
+                if (db != null && db.dragging) {
+                    db.dragging = false
+                    onBalloonMoved?.invoke(db.slot, db.anchorX / worldW, db.anchorY / worldH)
+                    onHaptic?.invoke(Haptics.Kind.POP)
+                    return true
+                }
                 val g = grabbed
                 grabbed = null
                 if (g != null && grabMoved > 0.3f) return true
@@ -796,6 +1107,13 @@ class Scene {
                 tracker?.recycle()
                 tracker = null
                 grabbed = null
+                dragBalloon?.let {
+                    if (it.dragging) {
+                        it.dragging = false
+                        onBalloonMoved?.invoke(it.slot, it.anchorX / worldW, it.anchorY / worldH)
+                    }
+                }
+                dragBalloon = null
             }
         }
         return false
@@ -842,6 +1160,39 @@ class Scene {
         }
         if (!clock.bounds.isEmpty && clock.bounds.contains(wx, wy)) {
             haptic(Haptics.Kind.TAP)
+            return
+        }
+        if (eagle.state != Eagle.State.AWAY && eagle.bounds.contains(wx, wy)) {
+            val carried = eagle.carried
+            if (carried != null) {
+                // It lets go and the bird escapes
+                carried.x = eagle.x.toDouble()
+                carried.y = eagle.y + 24f
+                carried.vx = (rnd.nextFloat() - 0.5f) * 300f
+                carried.vy = 160f
+                carried.scatter = 1.8f
+                birds += carried
+                if (pendingBirds.isNotEmpty()) pendingBirds.removeAt(0)
+                eagle.carried = null
+            }
+            eagle.prey = null
+            eagle.state = Eagle.State.FLEE
+            haptic(Haptics.Kind.FLUTTER)
+            return
+        }
+        if (cyclist.active && cyclist.bounds.contains(wx, wy)) {
+            val sx = (cyclist.x - camEff * World.FACTOR[World.MEADOW]).toFloat()
+            val fell = cyclist.push(wx, sx)
+            haptic(if (fell) Haptics.Kind.HOP else Haptics.Kind.TAP)
+            return
+        }
+        if (croc.visible && croc.bounds.contains(wx, wy)) {
+            croc.state = Crocodile.State.DIVE
+            croc.timer = 1.4f
+            croc.prey = null
+            spawnRipple(croc.x, croc.y, 160f * waterScale(croc.y), 1.6f, 1f, 0f)
+            spawnRipple(croc.x, croc.y, 100f * waterScale(croc.y), 1.3f, 0.7f, 0.2f)
+            haptic(Haptics.Kind.SPLASH)
             return
         }
         hotAir?.let { h ->
@@ -993,6 +1344,10 @@ class Scene {
         env.lightCount = 0
         val c = canvas
 
+        // Clear every pixel, then paint the sky fully opaque. (Paint alpha left over from the
+        // previous frame would otherwise make the gradient see-through and leave trails.)
+        c.drawColor(skyBottom or (0xFF shl 24))
+        fill.color = hex(0xFF000000)
         fill.shader = skyShader
         c.drawRect(-10f, -10f, worldW + 10f, lakeTop + 10f, fill)
         fill.shader = null
@@ -1004,6 +1359,7 @@ class Scene {
 
         world.drawBackground(c, camEff, env, false)
         drawLandAnimals(c)
+        eagle.draw(c, t)
         drawLake(c)
         world.drawShore(c, camEff, env)
         drawWaterAnimals(c)
@@ -1015,7 +1371,7 @@ class Scene {
         drawLightning(c)
 
         val night = 1f - daylight
-        for (b in balloons) balloonPainter.draw(c, b, iconFor?.invoke(b.shortcut), settings.balloonLabels, t, night)
+        for (b in balloons) balloonPainter.draw(c, b, settings.balloonLabels, t, night)
         if (!lockScreen || settings.clockOnLock) clock.draw(c, worldH, daylight, settings, 0f) else clock.bounds.setEmpty()
         canvas.restore()
     }
@@ -1167,7 +1523,12 @@ class Scene {
     private fun drawLandAnimals(c: Canvas) {
         val f = World.FACTOR[World.MEADOW].toDouble()
         land.sortBy { it.depthK }
+        var cyclistDrawn = !cyclist.active
         for (a in land) {
+            if (!cyclistDrawn && a.depthK > 0.55f) {
+                drawCyclist(c)
+                cyclistDrawn = true
+            }
             val sx = (a.x - camEff * f).toFloat()
             if (sx < -300f || sx > 1300f) {
                 a.bounds.setEmpty()
@@ -1183,9 +1544,22 @@ class Scene {
             c.drawOval(sx - w, a.y - 6f * s, sx + w, a.y + 6f * s, fill)
             r3d.render(c, a.model, a.yaw, 0.22f, s, sx, a.y - a.bodyLift * s, 1f, false, a.bounds)
         }
+        if (!cyclistDrawn) drawCyclist(c)
+    }
+
+    private fun drawCyclist(c: Canvas) {
+        val sx = (cyclist.x - camEff * World.FACTOR[World.MEADOW]).toFloat()
+        if (sx < -300f || sx > 1300f) {
+            cyclist.bounds.setEmpty()
+            return
+        }
+        fill.color = withAlpha(hex(0xFF1E2E16), 60)
+        c.drawOval(sx - 70f, cyclist.y - 5f, sx + 70f, cyclist.y + 5f, fill)
+        cyclist.draw(c, sx, t, 0.9f)
     }
 
     private fun drawLake(c: Canvas) {
+        fill.color = hex(0xFF000000)
         fill.shader = lakeShader
         c.drawRect(-10f, lakeTop, worldW + 10f, worldH + 10f, fill)
         fill.shader = null
@@ -1196,6 +1570,7 @@ class Scene {
         c.scale(1f, -1f)
         world.drawBackground(c, camEff, env, true)
         c.restoreToCount(save)
+        fill.color = hex(0xFF000000)
         fill.shader = lakeFadeShader
         c.drawRect(-10f, lakeTop, worldW + 10f, worldH + 10f, fill)
         fill.shader = null
@@ -1211,7 +1586,12 @@ class Scene {
 
     private fun drawWaterAnimals(c: Canvas) {
         water.sortBy { it.y }
+        var crocDrawn = false
         for (a in water) {
+            if (!crocDrawn && a.y > croc.y) {
+                drawCroc(c)
+                crocDrawn = true
+            }
             val sx = (a.x - camEff).toFloat()
             if (sx < -200f || sx > 1200f) {
                 a.bounds.setEmpty()
@@ -1224,6 +1604,27 @@ class Scene {
             c.drawLine(sx - 50f * s, a.y + 4f, sx + 50f * s, a.y + 4f, line)
             r3d.render(c, a.model, a.yaw, 0.35f, s, sx, a.y + sin(a.phase * 1.6f) * 1.2f, 1f, false, a.bounds)
         }
+        if (!crocDrawn) drawCroc(c)
+    }
+
+    private fun drawCroc(c: Canvas) {
+        if (croc.state == Crocodile.State.HIDDEN && croc.rise < 0.02f) {
+            croc.bounds.setEmpty()
+            return
+        }
+        val sx = (croc.x - camEff).toFloat()
+        val k = waterScale(croc.y)
+        croc.draw(c, sx, k, t)
+        // The unlucky duck, held in the jaws as the croc goes under
+        val d = croc.caught ?: return
+        val above = croc.rise
+        if (above < -0.2f) return
+        val hx = sx + croc.dir * 135f * k
+        val hy = croc.y + 14f - (min(above, 1f) * 13f + clamp01(above - 1f) * 22f) - 10f * k
+        val save = c.save()
+        c.clipRect(hx - 80f, hy - 120f, hx + 80f, croc.y + 1.5f)
+        r3d.render(c, d.model, d.yaw + 0.6f, 0.35f, d.scale * k * 0.9f, hx, hy, 1f, false, null)
+        c.restoreToCount(save)
     }
 
     private fun drawRipples(c: Canvas) {

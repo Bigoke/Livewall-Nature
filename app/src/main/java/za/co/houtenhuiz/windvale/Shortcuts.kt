@@ -30,19 +30,35 @@ data class Shortcut(
     val label: String = "",
     val number: String = "",
     val size: String = "m",          // s, m, l
-    val motion: String = "float"     // float, still
+    val motion: String = "float",    // float, still
+    val px: Float = -1f,             // custom position (fraction of width), -1 = automatic
+    val py: Float = -1f              // custom position (fraction of height)
 ) {
+    val letter: String
+        get() {
+            val name = label.ifBlank {
+                when (action) {
+                    "dial" -> "Phone"
+                    "whatsapp" -> "WhatsApp"
+                    else -> pkg.substringAfterLast('.')
+                }
+            }
+            return name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+        }
+
     val key: String get() = "$action|$pkg|$number"
 
     fun toJson(): JSONObject = JSONObject()
         .put("type", type).put("color", color).put("action", action).put("pkg", pkg)
         .put("label", label).put("number", number).put("size", size).put("motion", motion)
+        .put("px", px.toDouble()).put("py", py.toDouble())
 
     companion object {
         fun fromJson(o: JSONObject) = Shortcut(
             o.optString("type", "party"), o.optString("color", "red"), o.optString("action", "app"),
             o.optString("pkg", ""), o.optString("label", ""), o.optString("number", ""),
-            o.optString("size", "m"), o.optString("motion", "float")
+            o.optString("size", "m"), o.optString("motion", "float"),
+            o.optDouble("px", -1.0).toFloat(), o.optDouble("py", -1.0).toFloat()
         )
 
         val TYPES = listOf("party" to "Party", "hotair" to "Hot-air", "bubble" to "Bubble", "lantern" to "Lantern", "heart" to "Heart")
@@ -64,6 +80,14 @@ object ShortcutStore {
         (0 until arr.length()).map { Shortcut.fromJson(arr.getJSONObject(it)) }.take(MAX)
     } catch (_: Exception) {
         emptyList()
+    }
+
+    fun move(p: SharedPreferences, slot: Int, fx: Float, fy: Float) {
+        val l = load(p).toMutableList()
+        if (slot in l.indices) {
+            l[slot] = l[slot].copy(px = fx, py = fy)
+            save(p, l)
+        }
     }
 
     fun save(p: SharedPreferences, list: List<Shortcut>) {
@@ -186,6 +210,7 @@ class ShortcutBalloon(var shortcut: Shortcut, val slot: Int) {
     var squash = 0f
     var shake = 0f
     var rise = 0f
+    var dragging = false
     val bounds = RectF()
 
     val size: Float
@@ -197,6 +222,12 @@ class ShortcutBalloon(var shortcut: Shortcut, val slot: Int) {
 
     fun update(dt: Float, t: Float) {
         phase += dt
+        if (dragging) {
+            x = anchorX
+            y = anchorY
+            squash = approach(squash, 0.4f, 6f, dt)
+            return
+        }
         val drift = if (shortcut.motion == "still") 0f else 55f
         x = anchorX + sin(phase * 0.23f + slot) * drift
         y = anchorY + sin(phase * 0.9f + slot * 2f) * 10f + cos(phase * 0.31f) * (drift * 0.2f) - rise
@@ -222,7 +253,7 @@ class BalloonPainter {
     private val path = Path()
     private val dst = RectF()
 
-    fun draw(c: Canvas, b: ShortcutBalloon, icon: Bitmap?, showLabel: Boolean, t: Float, night: Float) {
+    fun draw(c: Canvas, b: ShortcutBalloon, showLabel: Boolean, t: Float, night: Float) {
         val s = b.size
         val col = Shortcut.colorOf(b.shortcut.color)
         c.save()
@@ -237,19 +268,19 @@ class BalloonPainter {
             "heart" -> iconCy = heart(c, col)
             else -> iconCy = party(c, col)
         }
-        // Icon disc
-        fill.color = withAlpha(hex(0xFFFFFFFF), if (b.shortcut.type == "bubble") 150 else 235)
-        c.drawCircle(0f, iconCy, 34f, fill)
-        if (icon != null) {
-            dst.set(-28f, iconCy - 28f, 28f, iconCy + 28f)
-            c.drawBitmap(icon, null, dst, bmpPaint)
-        } else {
-            glyph(c, b.shortcut.action, iconCy)
-        }
+        // The app's first letter in white
+        val letter = b.shortcut.letter
+        text.textSize = 76f
+        text.typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
+        text.color = withAlpha(hex(0xFF000000), if (b.shortcut.type == "bubble") 120 else 60)
+        c.drawText(letter, 2f, iconCy + 28f, text)
+        text.color = hex(0xFFFFFFFF)
+        c.drawText(letter, 0f, iconCy + 26f, text)
         c.restore()
         b.bounds.set(b.x - 80f * s, b.y - 110f * s, b.x + 80f * s, b.y + 110f * s)
         if (showLabel) {
             val label = b.shortcut.label.ifBlank { defaultLabel(b.shortcut) }
+            text.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             text.textSize = 30f
             text.color = withAlpha(hex(0xFF000000), 90)
             c.drawText(label, b.x + 2f, b.y + 150f * s + 2f, text)

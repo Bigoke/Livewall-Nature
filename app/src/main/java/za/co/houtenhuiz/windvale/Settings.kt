@@ -15,6 +15,9 @@ object Prefs {
     const val DUCKS = "ducks"
     const val BIRDS = "birds"
     const val HOT_AIR = "hot_air"
+    const val CYCLIST = "cyclist"
+    const val CROC = "croc"
+    const val EAGLE = "eagle"
     const val SCROLL = "scroll"
     const val WINDMILL_SPEED = "windmill_speed"
     const val BALLOON_LABELS = "balloon_labels"
@@ -53,7 +56,7 @@ object Prefs {
 
     val SETTING_KEYS = listOf(
         WEATHER_MODE, TIME_MODE, BUCKS, DOES, RABBITS, FOXES, SWANS, DUCKS, BIRDS, HOT_AIR,
-        SCROLL, WINDMILL_SPEED, BALLOON_LABELS, WIND_SCALE, PARALLAX,
+        SCROLL, WINDMILL_SPEED, BALLOON_LABELS, CYCLIST, CROC, EAGLE, WIND_SCALE, PARALLAX,
         FPS, BATTERY_SAVER, HAPTICS, THUNDER, CLOCK_STYLE, CALENDAR_STYLE, CLOCK_THEME,
         CLOCK_POSITION, CLOCK_24H, CLOCK_ON_LOCK, UI_THEME
     )
@@ -70,6 +73,9 @@ data class SceneSettings(
     val ducks: Int = 3,
     val birds: Int = 7,
     val hotAir: Boolean = true,
+    val cyclist: Boolean = true,
+    val croc: Boolean = true,
+    val eagle: Boolean = true,
     val scroll: String = "normal",
     val windmillSpeed: Float = 1f,
     val balloonLabels: Boolean = false,
@@ -100,6 +106,9 @@ fun SharedPreferences.sceneSettings(): SceneSettings {
         ducks = getInt(Prefs.DUCKS, d.ducks).coerceIn(0, 6),
         birds = getInt(Prefs.BIRDS, d.birds).coerceIn(0, 14),
         hotAir = getBoolean(Prefs.HOT_AIR, d.hotAir),
+        cyclist = getBoolean(Prefs.CYCLIST, d.cyclist),
+        croc = getBoolean(Prefs.CROC, d.croc),
+        eagle = getBoolean(Prefs.EAGLE, d.eagle),
         scroll = getString(Prefs.SCROLL, d.scroll) ?: d.scroll,
         windmillSpeed = getInt(Prefs.WINDMILL_SPEED, 100).coerceIn(0, 400) / 100f,
         balloonLabels = getBoolean(Prefs.BALLOON_LABELS, d.balloonLabels),
