@@ -12,18 +12,19 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.14.3"
+      - name: Install Gradle 8.14.3
+        run: |
+          wget -q https://services.gradle.org/distributions/gradle-8.14.3-bin.zip -O "$RUNNER_TEMP/gradle.zip"
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-8.14.3/bin" >> "$GITHUB_PATH"
+          echo "Android SDK: $ANDROID_HOME"
 
       - name: Prepare Houtenhuiz signing key
         env:
@@ -45,7 +46,7 @@ jobs:
           echo "HOUTENHUIZ_KEYSTORE=$KS" >> "$GITHUB_ENV"
 
       - name: Build signed release APK
-        run: gradle :app:assembleRelease --stacktrace
+        run: gradle :app:assembleRelease --stacktrace --no-daemon
 
       - name: Name APK
         run: |
