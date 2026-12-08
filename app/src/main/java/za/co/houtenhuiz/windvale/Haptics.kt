@@ -16,7 +16,7 @@ import android.os.VibratorManager
  */
 class Haptics(context: Context) {
 
-    enum class Kind { TICK, TAP, FLUTTER, GALLOP, SPLASH, WAKE, SPIN, RUSTLE, THUNDER }
+    enum class Kind { TICK, TAP, FLUTTER, GALLOP, SPLASH, WAKE, SPIN, RUSTLE, THUNDER, POOF, POP, HOP }
 
     /** 0 = off, 1 = subtle, 2 = rich */
     var level: Int = 2
@@ -136,6 +136,20 @@ class Haptics(context: Context) {
             Kind.RUSTLE -> {
                 for (i in 0 until 6) c.addPrimitive(low, k(0.85f - i * 0.12f), if (i == 0) 0 else 40)
             }
+            Kind.POOF -> {
+                c.addPrimitive(rise, k(0.5f))
+                c.addPrimitive(tick, k(0.7f), 30)
+                c.addPrimitive(tick, k(0.4f), 40)
+            }
+            Kind.POP -> {
+                c.addPrimitive(click, k(1f))
+                c.addPrimitive(fall, k(0.6f), 20)
+            }
+            Kind.HOP -> {
+                c.addPrimitive(low, k(0.8f))
+                c.addPrimitive(low, k(0.6f), 140)
+                c.addPrimitive(low, k(0.45f), 140)
+            }
             Kind.THUNDER -> {
                 c.addPrimitive(thud, k(1f))
                 c.addPrimitive(low, k(0.9f), 50)
@@ -148,8 +162,8 @@ class Haptics(context: Context) {
     private fun fallback(kind: Kind, s: Float): VibrationEffect {
         if (Build.VERSION.SDK_INT >= 29) {
             val id = when (kind) {
-                Kind.TICK, Kind.FLUTTER, Kind.RUSTLE -> VibrationEffect.EFFECT_TICK
-                Kind.TAP, Kind.SPIN -> VibrationEffect.EFFECT_CLICK
+                Kind.TICK, Kind.FLUTTER, Kind.RUSTLE, Kind.POOF, Kind.HOP -> VibrationEffect.EFFECT_TICK
+                Kind.TAP, Kind.SPIN, Kind.POP -> VibrationEffect.EFFECT_CLICK
                 Kind.SPLASH, Kind.WAKE -> VibrationEffect.EFFECT_DOUBLE_CLICK
                 Kind.GALLOP, Kind.THUNDER -> VibrationEffect.EFFECT_HEAVY_CLICK
             }

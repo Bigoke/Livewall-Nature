@@ -17,6 +17,8 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
+import android.provider.Settings
+import android.text.InputType
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
@@ -72,6 +74,11 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
     private lateinit var results: LinearLayout
     private val io: ExecutorService = Executors.newSingleThreadExecutor()
     private var busy = false
+    private lateinit var shortcutIcons: ShortcutIcons
+    private lateinit var shortcutList: LinearLayout
+    private lateinit var addBalloon: TextView
+    private lateinit var permText: TextView
+    private lateinit var permButton: TextView
     private var lastError: String? = null
 
     private val match = ViewGroup.LayoutParams.MATCH_PARENT
@@ -83,6 +90,14 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
         haptics = Haptics(this)
         applyPalette()
         previewScene.onHaptic = { haptics.play(it) }
+        shortcutIcons = ShortcutIcons(this)
+        previewScene.iconFor = { shortcutIcons.icon(it) }
+        previewScene.onLaunch = { sc ->
+            val intent = ShortcutLauncher.intentFor(this, sc)
+            if (intent != null) open(intent)
+            intent != null
+        }
+        previewScene.setShortcuts(ShortcutStore.load(prefs))
         applyToPreview()
         previewScene.setWeather(WeatherRepository.load(prefs))
         enableEdgeToEdge()
@@ -96,6 +111,7 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
         super.onResume()
         preview.resume()
         updateApplyButton()
+        updatePermission()
     }
 
     override fun onPause() {
@@ -112,6 +128,12 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
     override fun onSharedPreferenceChanged(sp: SharedPreferences?, key: String?) {
         if (key == Prefs.UI_THEME) {
             recreate()
+            return
+        }
+        if (key == ShortcutStore.KEY) {
+            shortcutIcons.clear()
+            previewScene.setShortcuts(ShortcutStore.load(prefs))
+            refreshShortcuts()
             return
         }
         if (key == null || key.startsWith("wx_")) {
@@ -212,6 +234,8 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
         col.addView(weatherCard(), lp(match, wrap))
         col.addView(sectionTitle("Clock & calendar"))
         col.addView(clockCard(), lp(match, wrap))
+        col.addView(sectionTitle("App balloons"))
+        col.addView(shortcutsCard(), lp(match, wrap))
         col.addView(sectionTitle("Scene"))
         col.addView(sceneCard(), lp(match, wrap))
         col.addView(sectionTitle("Wildlife"))
@@ -528,6 +552,208 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
         return card
     }
 
+    // ------------------------------------------------------------ balloons
+
+    private fun dialogTheme() = if (DARK_UI) android.R.style.Theme_DeviceDefault_Dialog_Alert else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+
+    private fun shortcutsCard(): View {
+        val card = card()
+        card.addView(label("Float up to four apps in the sky: WhatsApp, your phone, anything. Tap a balloon to open it.", 12.5f, SUB))
+        val perm = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(CARD2, 14f)
+            setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
+        }
+        permText = label("", 13.5f, TEXT)
+        perm.addView(permText)
+        permButton = pill("Allow \u201CDisplay over other apps\u201D") {
+            open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        }
+        perm.addView(permButton, lp(wrap, wrap, dp(10f)))
+        card.addView(perm, lp(match, wrap, dp(12f)))
+        shortcutList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        card.addView(shortcutList, lp(match, wrap, dp(6f)))
+        addBalloon = pill("+  Add balloon") { editShortcut(-1) }
+        card.addView(addBalloon, lp(wrap, wrap, dp(12f)))
+        card.addView(divider())
+        card.addView(switchRow("Show labels", "Name under each balloon", prefs.getBoolean(Prefs.BALLOON_LABELS, false)) {
+            prefs.edit().putBoolean(Prefs.BALLOON_LABELS, it).apply()
+        }.first)
+        updatePermission()
+        refreshShortcuts()
+        return card
+    }
+
+    private fun updatePermission() {
+        if (!::permText.isInitialized) return
+        val ok = ShortcutLauncher.canLaunch(this)
+        permText.text = if (ok) "\u2713  Balloons can open apps from your wallpaper."
+        else "Android only lets a wallpaper open apps when \u201CDisplay over other apps\u201D is on for Windvale. Turn it on once and the balloons work."
+        permButton.visibility = if (ok) View.GONE else View.VISIBLE
+    }
+
+    private fun describe(s: Shortcut): String {
+        val type = Shortcut.TYPES.firstOrNull { it.first == s.type }?.second ?: "Party"
+        val what = when (s.action) {
+            "dial" -> if (s.number.isBlank()) "Phone" else "Call ${s.number}"
+            "whatsapp" -> if (s.number.isBlank()) "WhatsApp" else "WhatsApp ${s.number}"
+            else -> s.label.ifBlank { s.pkg }
+        }
+        return "$type balloon \u00B7 ${s.color.replaceFirstChar { it.uppercase() }} \u00B7 $what"
+    }
+
+    private fun refreshShortcuts() {
+        if (!::shortcutList.isInitialized) return
+        shortcutList.removeAllViews()
+        val list = ShortcutStore.load(prefs)
+        if (list.isEmpty()) {
+            shortcutList.addView(label("No balloons yet.", 13f, SUB), lp(match, wrap, dp(8f)))
+        }
+        for ((i, sc) in list.withIndex()) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
+                background = pressable(rounded(CARD2, 14f))
+                setOnClickListener { editShortcut(i) }
+            }
+            val dot = View(this).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Shortcut.colorOf(sc.color))
+                }
+            }
+            row.addView(dot, LinearLayout.LayoutParams(dp(26f), dp(26f)))
+            val icon = shortcutIcons.icon(sc)
+            if (icon != null) {
+                row.addView(ImageView(this).apply { setImageBitmap(icon) }, LinearLayout.LayoutParams(dp(30f), dp(30f)).apply { leftMargin = dp(8f) })
+            }
+            row.addView(label(describe(sc), 13.5f, TEXT), LinearLayout.LayoutParams(0, wrap, 1f).apply { leftMargin = dp(10f) })
+            row.addView(label("Remove", 13f, ACCENT, true).apply {
+                setPadding(dp(8f), dp(6f), dp(4f), dp(6f))
+                setOnClickListener {
+                    it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    val l = ShortcutStore.load(prefs).toMutableList()
+                    if (i < l.size) l.removeAt(i)
+                    ShortcutStore.save(prefs, l)
+                }
+            })
+            shortcutList.addView(row, lp(match, wrap, dp(8f)))
+        }
+        addBalloon.visibility = if (list.size >= ShortcutStore.MAX) View.GONE else View.VISIBLE
+    }
+
+    private fun editShortcut(index: Int) {
+        val existing = ShortcutStore.load(prefs)
+        var sc = if (index in existing.indices) existing[index] else Shortcut(color = Shortcut.COLORS[existing.size % Shortcut.COLORS.size].first)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22f), dp(8f), dp(22f), dp(8f))
+        }
+        fun heading(t: String) = label(t, 14f, TEXT, true).also { box.addView(it, lp(match, wrap, dp(14f))) }
+        heading("Balloon")
+        box.addView(choiceRow(Shortcut.TYPES, sc.type) { sc = sc.copy(type = it) }, lp(match, wrap, dp(8f)))
+        heading("Colour")
+        box.addView(choiceRow(Shortcut.COLORS.map { it.first to it.first }, sc.color, Shortcut.COLORS.toMap()) { sc = sc.copy(color = it) }, lp(match, wrap, dp(8f)))
+        heading("Opens")
+        lateinit var appButton: TextView
+        lateinit var numberField: EditText
+        fun syncFields() {
+            appButton.visibility = if (sc.action == "app") View.VISIBLE else View.GONE
+            numberField.visibility = if (sc.action == "app") View.GONE else View.VISIBLE
+            numberField.hint = if (sc.action == "dial") "Number to dial (optional)" else "WhatsApp number, e.g. 072 000 0000 (optional)"
+        }
+        box.addView(choiceRow(listOf("app" to "An app", "dial" to "Phone", "whatsapp" to "WhatsApp chat"), sc.action) {
+            sc = sc.copy(action = it)
+            syncFields()
+        }, lp(match, wrap, dp(8f)))
+        appButton = pill(if (sc.pkg.isBlank()) "Choose app\u2026" else sc.label.ifBlank { sc.pkg }) {
+            pickApp { pkg, name ->
+                sc = sc.copy(pkg = pkg, label = name)
+                appButton.text = name
+            }
+        }
+        box.addView(appButton, lp(wrap, wrap, dp(10f)))
+        numberField = EditText(this).apply {
+            setText(sc.number)
+            inputType = InputType.TYPE_CLASS_PHONE
+            setTextColor(TEXT)
+            setHintTextColor(SUB)
+            background = rounded(CARD2, 12f)
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+        }
+        box.addView(numberField, lp(match, wrap, dp(10f)))
+        heading("Size")
+        box.addView(choiceRow(listOf("s" to "Small", "m" to "Medium", "l" to "Large"), sc.size) { sc = sc.copy(size = it) }, lp(match, wrap, dp(8f)))
+        heading("Movement")
+        box.addView(choiceRow(listOf("float" to "Drift around", "still" to "Stay in place"), sc.motion) { sc = sc.copy(motion = it) }, lp(match, wrap, dp(8f)))
+        syncFields()
+
+        val scroll = ScrollView(this).apply { addView(box) }
+        AlertDialog.Builder(this, dialogTheme())
+            .setTitle(if (index in existing.indices) "Edit balloon" else "New balloon")
+            .setView(scroll)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                sc = sc.copy(number = numberField.text.toString().trim())
+                if (sc.action == "app" && sc.pkg.isBlank()) {
+                    Toast.makeText(this, "Choose an app for this balloon", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                if (sc.action != "app") sc = sc.copy(label = if (sc.action == "dial") "Phone" else "WhatsApp")
+                val l = ShortcutStore.load(prefs).toMutableList()
+                if (index in l.indices) l[index] = sc else l += sc
+                ShortcutStore.save(prefs, l)
+                haptics.play(Haptics.Kind.POP)
+            }
+            .show()
+    }
+
+    private fun pickApp(onPicked: (String, String) -> Unit) {
+        val listBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12f), dp(4f), dp(12f), dp(4f))
+        }
+        listBox.addView(label("Loading apps\u2026", 14f, SUB), lp(match, wrap, dp(12f)))
+        val dialog = AlertDialog.Builder(this, dialogTheme())
+            .setTitle("Choose an app")
+            .setView(ScrollView(this).apply { addView(listBox) })
+            .setNegativeButton("Cancel", null)
+            .show()
+        try {
+            io.execute {
+                val pm = packageManager
+                val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                val apps = pm.queryIntentActivities(launcher, 0)
+                    .filter { it.activityInfo.packageName != packageName }
+                    .map { Triple(it.activityInfo.packageName, it.loadLabel(pm).toString(), it.loadIcon(pm)) }
+                    .distinctBy { it.first }
+                    .sortedBy { it.second.lowercase(Locale.getDefault()) }
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    listBox.removeAllViews()
+                    for ((pkg, name, icon) in apps) {
+                        val row = LinearLayout(this).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPadding(dp(6f), dp(8f), dp(6f), dp(8f))
+                            background = pressable(null)
+                            setOnClickListener {
+                                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                onPicked(pkg, name)
+                                dialog.dismiss()
+                            }
+                        }
+                        row.addView(ImageView(this).apply { setImageDrawable(icon) }, LinearLayout.LayoutParams(dp(36f), dp(36f)))
+                        row.addView(label(name, 15f, TEXT), LinearLayout.LayoutParams(0, wrap, 1f).apply { leftMargin = dp(14f) })
+                        listBox.addView(row)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun appearanceCard(): View {
         val card = card()
         card.addView(label("App theme", 15f, TEXT))
@@ -538,17 +764,32 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
 
     private fun wildlifeCard(): View {
         val card = card()
-        card.addView(switchRow("The buck", "Wanders, grazes and bolts when tapped", prefs.getBoolean(Prefs.DEER, true)) {
-            prefs.edit().putBoolean(Prefs.DEER, it).apply()
-        }.first)
+        card.addView(label("Animals are 3D: watch them turn. Tap them to send them running.", 12.5f, SUB))
+        card.addView(slider("Bucks", Prefs.BUCKS, 1, 0, 3) { if (it == 0) "None" else "$it" })
+        card.addView(slider("Does", Prefs.DOES, 1, 0, 3) { if (it == 0) "None" else "$it" })
+        card.addView(slider("Rabbits", Prefs.RABBITS, 3, 0, 6) { if (it == 0) "None" else "$it" })
+        card.addView(slider("Foxes", Prefs.FOXES, 1, 0, 2) { if (it == 0) "None" else "$it" })
         card.addView(divider())
         card.addView(slider("Swans", Prefs.SWANS, 3, 0, 5) { if (it == 0) "None" else "$it" })
+        card.addView(slider("Ducks", Prefs.DUCKS, 3, 0, 6) { if (it == 0) "None" else "$it" })
         card.addView(slider("Birds", Prefs.BIRDS, 7, 0, 14) { if (it == 0) "None" else "$it" })
+        card.addView(divider())
+        card.addView(switchRow("Hot-air balloons", "Drift by now and then. Tap one to fire the burner", prefs.getBoolean(Prefs.HOT_AIR, true)) {
+            prefs.edit().putBoolean(Prefs.HOT_AIR, it).apply()
+        }.first)
         return card
     }
 
     private fun motionCard(): View {
         val card = card()
+        card.addView(label("Endless scroll", 15f, TEXT))
+        card.addView(label("The valley keeps travelling: new mountains, rivers, ponds and farms", 12.5f, SUB), lp(match, wrap, dp(2f)))
+        card.addView(chips(listOf("off" to "Off", "slow" to "Slow", "normal" to "Normal", "fast" to "Fast"), Prefs.SCROLL, "normal"),
+            lp(match, wrap, dp(10f)))
+        card.addView(divider())
+        card.addView(slider("Windmill speed", Prefs.WINDMILL_SPEED, 100, 0, 400) { if (it == 0) "Stopped" else "$it%" })
+        card.addView(label("Spin a windmill with your finger to speed it up, slow it or turn it backwards.", 12.5f, SUB), lp(match, wrap, dp(2f)))
+        card.addView(divider())
         card.addView(slider("Wind strength", Prefs.WIND_SCALE, 100, 0, 200) { "$it%" })
         card.addView(divider())
         card.addView(switchRow("Parallax", "Scene layers drift as you swipe home pages", prefs.getBoolean(Prefs.PARALLAX, true)) {
@@ -732,7 +973,10 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
         return Pair(row, sw)
     }
 
-    private fun chips(options: List<Pair<String, String>>, key: String, def: String): View {
+    private fun chips(options: List<Pair<String, String>>, key: String, def: String): View =
+        choiceRow(options, prefs.getString(key, def) ?: def) { prefs.edit().putString(key, it).apply() }
+
+    private fun choiceRow(options: List<Pair<String, String>>, initial: String, swatches: Map<String, Int>? = null, onPick: (String) -> Unit): View {
         val scroller = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
@@ -740,25 +984,39 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         scroller.addView(row)
         val views = ArrayList<TextView>()
+        var current = initial
         fun repaint() {
-            val cur = prefs.getString(key, def) ?: def
             for ((i, v) in views.withIndex()) {
-                val sel = options[i].first == cur
-                v.background = pressable(rounded(if (sel) ACCENT else CARD2, 20f, if (sel) 0 else LINE))
-                v.setTextColor(if (sel) INK else TEXT)
+                val value = options[i].first
+                val sel = value == current
+                val sw = swatches?.get(value)
+                if (sw != null) {
+                    v.background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(sw)
+                        setStroke(dp(if (sel) 3f else 1f), if (sel) TEXT else LINE)
+                    }
+                } else {
+                    v.background = pressable(rounded(if (sel) ACCENT else CARD2, 20f, if (sel) 0 else LINE))
+                    v.setTextColor(if (sel) INK else TEXT)
+                }
             }
         }
         for ((value, text) in options) {
-            val v = label(text, 14f, TEXT, true).apply {
-                setPadding(dp(16f), dp(9f), dp(16f), dp(9f))
+            val isSwatch = swatches?.containsKey(value) == true
+            val v = label(if (isSwatch) "" else text, 14f, TEXT, true).apply {
+                if (!isSwatch) setPadding(dp(16f), dp(9f), dp(16f), dp(9f))
+                contentDescription = text
                 setOnClickListener {
                     it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    prefs.edit().putString(key, value).apply()
+                    current = value
+                    onPick(value)
                     repaint()
                 }
             }
             views += v
-            row.addView(v, LinearLayout.LayoutParams(wrap, wrap).apply { rightMargin = dp(8f) })
+            val lpv = if (isSwatch) LinearLayout.LayoutParams(dp(36f), dp(36f)) else LinearLayout.LayoutParams(wrap, wrap)
+            row.addView(v, lpv.apply { rightMargin = dp(8f) })
         }
         repaint()
         return scroller

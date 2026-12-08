@@ -32,6 +32,7 @@ class WindvaleWallpaperService : WallpaperService() {
         private val scene = Scene()
         private lateinit var prefs: SharedPreferences
         private lateinit var haptics: Haptics
+        private lateinit var icons: ShortcutIcons
         private val main = Handler(Looper.getMainLooper())
         private val io: ExecutorService = Executors.newSingleThreadExecutor()
         private var settings = SceneSettings()
@@ -50,6 +51,10 @@ class WindvaleWallpaperService : WallpaperService() {
             prefs = getSharedPreferences(Prefs.FILE, Context.MODE_PRIVATE)
             haptics = Haptics(this@WindvaleWallpaperService)
             scene.onHaptic = { kind -> if (!isPreview || visible) haptics.play(kind) }
+            icons = ShortcutIcons(this@WindvaleWallpaperService)
+            scene.iconFor = { icons.icon(it) }
+            scene.onLaunch = { ShortcutLauncher.launch(this@WindvaleWallpaperService, it) }
+            scene.setShortcuts(ShortcutStore.load(prefs))
             applySettings()
             scene.setWeather(WeatherRepository.load(prefs))
             prefs.registerOnSharedPreferenceChangeListener(this)
@@ -110,6 +115,10 @@ class WindvaleWallpaperService : WallpaperService() {
 
         override fun onSharedPreferenceChanged(sp: SharedPreferences?, key: String?) {
             if (key == null || key.startsWith("wx_")) scene.setWeather(WeatherRepository.load(prefs))
+            if (key == null || key == ShortcutStore.KEY) {
+                icons.clear()
+                scene.setShortcuts(ShortcutStore.load(prefs))
+            }
             if (key == null || !key.startsWith("wx_")) applySettings()
         }
 

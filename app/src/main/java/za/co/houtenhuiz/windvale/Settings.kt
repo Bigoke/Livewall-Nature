@@ -7,9 +7,17 @@ object Prefs {
 
     const val WEATHER_MODE = "weather_mode"
     const val TIME_MODE = "time_mode"
-    const val DEER = "deer"
+    const val BUCKS = "bucks"
+    const val DOES = "does"
+    const val RABBITS = "rabbits"
+    const val FOXES = "foxes"
     const val SWANS = "swans"
+    const val DUCKS = "ducks"
     const val BIRDS = "birds"
+    const val HOT_AIR = "hot_air"
+    const val SCROLL = "scroll"
+    const val WINDMILL_SPEED = "windmill_speed"
+    const val BALLOON_LABELS = "balloon_labels"
     const val WIND_SCALE = "wind_scale"
     const val PARALLAX = "parallax"
     const val FPS = "fps"
@@ -44,7 +52,8 @@ object Prefs {
     const val WX_PLACE = "wx_place"
 
     val SETTING_KEYS = listOf(
-        WEATHER_MODE, TIME_MODE, DEER, SWANS, BIRDS, WIND_SCALE, PARALLAX,
+        WEATHER_MODE, TIME_MODE, BUCKS, DOES, RABBITS, FOXES, SWANS, DUCKS, BIRDS, HOT_AIR,
+        SCROLL, WINDMILL_SPEED, BALLOON_LABELS, WIND_SCALE, PARALLAX,
         FPS, BATTERY_SAVER, HAPTICS, THUNDER, CLOCK_STYLE, CALENDAR_STYLE, CLOCK_THEME,
         CLOCK_POSITION, CLOCK_24H, CLOCK_ON_LOCK, UI_THEME
     )
@@ -53,9 +62,17 @@ object Prefs {
 data class SceneSettings(
     val weatherMode: String = "live",
     val timeMode: String = "real",
-    val deer: Boolean = true,
+    val bucks: Int = 1,
+    val does: Int = 1,
+    val rabbits: Int = 3,
+    val foxes: Int = 1,
     val swans: Int = 3,
+    val ducks: Int = 3,
     val birds: Int = 7,
+    val hotAir: Boolean = true,
+    val scroll: String = "normal",
+    val windmillSpeed: Float = 1f,
+    val balloonLabels: Boolean = false,
     val windScale: Float = 1f,
     val parallax: Boolean = true,
     val fps: Int = 60,
@@ -75,9 +92,17 @@ fun SharedPreferences.sceneSettings(): SceneSettings {
     return SceneSettings(
         weatherMode = getString(Prefs.WEATHER_MODE, d.weatherMode) ?: d.weatherMode,
         timeMode = getString(Prefs.TIME_MODE, d.timeMode) ?: d.timeMode,
-        deer = getBoolean(Prefs.DEER, d.deer),
+        bucks = getInt(Prefs.BUCKS, d.bucks).coerceIn(0, 3),
+        does = getInt(Prefs.DOES, d.does).coerceIn(0, 3),
+        rabbits = getInt(Prefs.RABBITS, d.rabbits).coerceIn(0, 6),
+        foxes = getInt(Prefs.FOXES, d.foxes).coerceIn(0, 2),
         swans = getInt(Prefs.SWANS, d.swans).coerceIn(0, 5),
+        ducks = getInt(Prefs.DUCKS, d.ducks).coerceIn(0, 6),
         birds = getInt(Prefs.BIRDS, d.birds).coerceIn(0, 14),
+        hotAir = getBoolean(Prefs.HOT_AIR, d.hotAir),
+        scroll = getString(Prefs.SCROLL, d.scroll) ?: d.scroll,
+        windmillSpeed = getInt(Prefs.WINDMILL_SPEED, 100).coerceIn(0, 400) / 100f,
+        balloonLabels = getBoolean(Prefs.BALLOON_LABELS, d.balloonLabels),
         windScale = getInt(Prefs.WIND_SCALE, 100).coerceIn(0, 200) / 100f,
         parallax = getBoolean(Prefs.PARALLAX, d.parallax),
         fps = (getString(Prefs.FPS, d.fps.toString()) ?: "60").toIntOrNull() ?: d.fps,
