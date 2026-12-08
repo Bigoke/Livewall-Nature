@@ -410,6 +410,16 @@ class TaxiScene {
                 v.v *= exp(-1.3f * dt)
                 v.spin *= exp(-1.1f * dt)
                 v.heading += v.spin * dt
+                if (v.rollV != 0f) {
+                    // Tumble onto the side (or roof) and stay there
+                    v.roll += v.rollV * dt
+                    val lim = v.rollTo
+                    if (abs(v.roll) >= lim) {
+                        v.roll = lim * sign(v.roll)
+                        v.rollV = 0f
+                        onHaptic?.invoke(Haptics.Kind.THUNDER)
+                    }
+                }
                 v.x += v.vx * dt
                 v.wy += (v.v * dt).toDouble()
                 if (v.x < roadL - 30f + v.w / 2f) { v.x = roadL - 30f + v.w / 2f; v.vx = abs(v.vx) * 0.4f }
@@ -512,11 +522,11 @@ class TaxiScene {
                 if (r.dazed > 6f) r.stood = true
             }
         }
-        riders.removeAll { it.wy > camY + worldH + 400.0 }
+        riders.removeAll { it.wy > camY + max(gBot.toDouble(), worldH.toDouble()) + 400.0 }
     }
 
     private fun manageTraffic() {
-        val top = camY - 350.0
+        val top = camY + min(gTop.toDouble(), -worldH * 0.7) - 350.0
         for (lane in 0 until 4) {
             var minY = Double.MAX_VALUE
             for (v in vehicles) if (!v.crashed && v.lane == lane && v.wy < minY) minY = v.wy
@@ -525,8 +535,8 @@ class TaxiScene {
                 spawnAt(lane, min(need, top))
             }
         }
-        vehicles.removeAll { it.wy > camY + worldH + 700.0 || it.wy < camY - 4500.0 }
-        decals.removeAll { min(it.y0, it.y1) > camY + worldH + 200.0 }
+        vehicles.removeAll { it.wy > camY + max(gBot.toDouble(), worldH.toDouble()) + 700.0 || it.wy < top - 4000.0 }
+        decals.removeAll { min(it.y0, it.y1) > camY + max(gBot.toDouble(), worldH.toDouble()) + 200.0 }
         if (decals.size > 700) decals.subList(0, decals.size - 700).clear()
     }
 
@@ -619,6 +629,11 @@ class TaxiScene {
                 else -> listOf("CRUNCH!", "MY CAR!", "EISH!!")
             }
             say(v, lines.random(rnd), hex(0xFFD32F2F))
+        }
+        // A hard shove can flip a car or minibus onto its side or roof
+        if (byTaxi && firstHit && force > 0.8f && v.roll == 0f && (v.type == VType.CAR || v.type == VType.MINIBUS) && rnd.nextFloat() < 0.3f) {
+            v.rollTo = if (v.type == VType.CAR && rnd.nextFloat() < 0.4f) PI_F else PI_F / 2f
+            v.rollV = -dir * (5f + rnd.nextFloat() * 3f)
         }
         when (v.type) {
             VType.MOTORBIKE, VType.BICYCLE -> if (firstHit) {
@@ -885,21 +900,22 @@ class TaxiScene {
         if (ready) tap(x / u, y / u)
     }
 
-    private fun screenX(x: Float) = x + pageShift()
-    private fun pageShift() = if (settings.parallax) (0.5f - page) * 40f else 0f
-
     private fun tap(wx: Float, wy: Float) {
-        val tx = screenX(taxi.x)
-        val ty = (taxi.wy - camY).toFloat()
-        if (abs(wx - tx) < taxi.w * 0.7f && abs(wy - ty) < taxi.l * 0.6f) {
+        setupView()
+        val ok = proj.project(taxi.x.toDouble(), 45.0, taxi.wy, tmp)
+        val tx = if (ok) tmp[0] else 500f
+        val ty = if (ok) tmp[1] else worldH * 0.64f
+        val k = if (ok) (proj.f / tmp[2]).toFloat() else 1f
+        if (abs(wx - tx) < taxi.w * 0.7f * k && abs(wy - ty) < taxi.l * 0.6f * k) {
             onHaptic?.invoke(Haptics.Kind.TAP)
             if (settings.bubbles) say(taxi, listOf("BEEP BEEP!", "Haha!", "Hold on!", "Next stop!").random(rnd), hex(0xFFE0A000))
             arm = 1f
             return
         }
-        // Tap a dazed rider and he gets up and shakes it off
+        // Tap a dazed rider and they get up and shake it off
         for (r in riders) {
-            if (hypot(wx - screenX(r.x), wy - (r.wy - camY).toFloat()) < 50f) {
+            if (!proj.project(r.x.toDouble(), 10.0, r.wy, tmp)) continue
+            if (hypot(wx - tmp[0], wy - tmp[1]) < 60f) {
                 r.stood = true
                 onHaptic?.invoke(Haptics.Kind.TICK)
                 return
@@ -916,49 +932,85 @@ class TaxiScene {
         arm = 1f
     }
 
+    // ------------------------------------------------------------ view
+
+    private val proj = Projector()
+    private val world3d = WorldRenderer()
+    private val buildings = BuildingPainter()
+    private val groundM = android.graphics.Matrix()
+    private var gTop = -3000f      // ground-space (wy - camY) of the far edge
+    private var gBot = 2000f       // ground-space of the near edge
+    private var horizonY = -1f
+    private val lit = FloatArray(8 * 400)
+    private val litCount = IntArray(1)
+    private val tmp = FloatArray(6)
+
+    private fun tilt(): Float = settings.tilt.toFloat().coerceIn(30f, 90f)
+
+    /** Places the camera behind and above the taxi and works out what part of the street is visible. */
+    private fun setupView() {
+        val k = (90f - tilt()) / 60f
+        val cyFrac = lerp(0.64f, 0.76f, k)
+        val dist = lerp(2400f, 1700f, k).toDouble()
+        val shift = if (settings.parallax) ((0.5f - page) * 60f).toDouble() else 0.0
+        proj.set(500.0 - shift, taxi.wy, tilt(), dist, 500f, worldH * cyFrac)
+        val far = proj.groundZ(-40f)
+        val near = proj.groundZ(worldH + 60f)
+        val farZ = if (far == null) taxi.wy - 6000.0 else max(far, taxi.wy - 6000.0)
+        val nearZ = near ?: (taxi.wy + 1500.0)
+        gTop = (farZ - camY).toFloat()
+        gBot = (nearZ - camY).toFloat() + 40f
+        horizonY = proj.horizon()
+    }
+
     // ------------------------------------------------------------ draw
 
     fun draw(canvas: Canvas) {
         if (!ready) return
         val c = canvas
+        setupView()
         c.save()
         c.scale(u, u)
-        c.drawColor(hex(0xFF2E3035))
+        world3d.pixelScale = u
+        world3d.beginFrame()
+        litCount[0] = 0
         if (shake > 0.01f) c.translate(sin(t * 63f) * 8f * shake, cos(t * 57f) * 8f * shake)
-        c.translate(pageShift(), 0f)
-        val top = camY
-        val bottom = camY + worldH
+        drawSky(c)
 
-        drawRoofsAndWalks(c, top, bottom)
-        drawRoad(c, top, bottom)
-        drawDecals(c)
-        // Ground-level particles (glass, boxes, hubcaps)
-        drawParticles(c, ground = true)
-        for (v in vehicles) {
-            val sy = (v.wy - camY).toFloat()
-            if (sy < -v.l || sy > worldH + v.l) continue
-            painter.shadow(c, v, v.x, sy)
-        }
-        painter.shadow(c, taxi, taxi.x, (taxi.wy - camY).toFloat())
-        for (v in vehicles) {
-            val sy = (v.wy - camY).toFloat()
-            if (sy < -v.l || sy > worldH + v.l) continue
-            painter.draw(c, v, v.x, sy, t, wet)
-        }
-        for (r in riders) painter.rider(c, r, r.x, (r.wy - camY).toFloat(), t)
-        // The star
+        // Everything painted flat on the ground, in true perspective
         c.save()
-        c.translate(taxi.x, (taxi.wy - camY).toFloat())
-        c.rotate(Math.toDegrees(taxi.heading.toDouble()).toFloat())
-        painter.taxi(c, taxi.w, taxi.l, t, arm)
+        val far = min(camY + gTop - 20000.0, taxi.wy - 30000.0)
+        if (proj.groundMatrix(camY, camY + gBot, far, groundM)) {
+            c.concat(groundM)
+            drawGround(c)
+            drawRoad(c)
+            drawDecals(c)
+            drawParticles(c, ground = true)
+            for (v in vehicles) {
+                val sy = (v.wy - camY).toFloat()
+                if (sy < gTop - 400f || sy > gBot + 400f) continue
+                painter.shadow(c, v, v.x, sy)
+            }
+            painter.shadow(c, taxi, taxi.x, (taxi.wy - camY).toFloat())
+            for (r in riders) painter.rider(c, r, r.x, (r.wy - camY).toFloat(), t)
+        }
         c.restore()
-        drawTrees(c, top, bottom)
+        nightK = ((1f - daylight) * 0.62f + profile.grey * 0.12f).coerceIn(0f, 0.8f)
+        litK = smoothstep(0.65f, 0.15f, daylight) + fog * 0.4f
+        if (nightK > 0.01f) {
+            fill.color = withAlpha(hex(0xFF081028), (nightK * 255f).toInt())
+            c.drawRect(-50f, -50f, worldW + 50f, worldH + 50f, fill)
+        }
+        drawGroundLights(c)
+
+        drawObjects(c)
         drawParticles(c, ground = false)
         drawRain(c)
-        drawFogAndNight(c, top, bottom)
+        drawFogAndNight(c)
         for (b in bubbles) {
+            if (!proj.project(b.x.toDouble(), 170.0, b.wy + 40.0, tmp)) continue
             val a = clamp01(b.life / 0.3f)
-            painter.bubble(c, b.text, b.x, (b.wy - camY).toFloat(), a, b.color)
+            painter.bubble(c, b.text, tmp[0], tmp[1], a, b.color)
         }
         if (flash > 0.01f) {
             fill.color = withAlpha(hex(0xFFE8EEFF), (flash * 130f).toInt())
@@ -971,68 +1023,81 @@ class TaxiScene {
         c.restore()
     }
 
+    private fun skyColors(): Pair<Int, Int> {
+        var top = lerpColor(hex(0xFF0A1226), hex(0xFF6E9CC0), daylight)
+        var bottom = lerpColor(hex(0xFF1E2C47), hex(0xFFCFDCE3), daylight)
+        top = lerpColor(top, hex(0xFF4B5A86), dusk * 0.45f)
+        bottom = lerpColor(bottom, hex(0xFFF0A372), dusk * 0.75f)
+        val g = profile.grey
+        top = lerpColor(top, lerpColor(hex(0xFF1C2128), hex(0xFF7D888F), daylight), g)
+        bottom = lerpColor(bottom, lerpColor(hex(0xFF2A3038), hex(0xFFAEB6BA), daylight), g)
+        return top to bottom
+    }
+
+    private fun drawSky(c: Canvas) {
+        val (top, bottom) = skyColors()
+        c.drawColor(bottom or (0xFF shl 24))
+        if (horizonY <= 0f) return
+        fill.color = hex(0xFF000000)
+        fill.shader = android.graphics.LinearGradient(0f, 0f, 0f, horizonY, top, bottom, android.graphics.Shader.TileMode.CLAMP)
+        c.drawRect(-50f, -50f, worldW + 50f, horizonY + 2f, fill)
+        fill.shader = null
+        // Distant skyline
+        val r = Random(42)
+        var x = -60f
+        val haze = lerpColor(bottom, hex(0xFF5A6470), 0.35f)
+        while (x < worldW + 60f) {
+            val w = 40f + r.nextFloat() * 70f
+            val h = 30f + r.nextFloat() * 120f
+            fill.color = withAlpha(haze, 200)
+            c.drawRect(x, horizonY - h, x + w, horizonY + 2f, fill)
+            if (r.nextFloat() < 0.2f) c.drawRect(x + w * 0.4f, horizonY - h - 40f, x + w * 0.5f, horizonY - h, fill)
+            x += w + r.nextFloat() * 10f
+        }
+    }
+
     // Deterministic scenery per 700-unit segment
     private fun segRandom(seg: Long, salt: Int) = Random(seg * 7919L + salt * 104729L)
 
-    private fun drawRoofsAndWalks(c: Canvas, top: Double, bottom: Double) {
-        val seg0 = floor(top / 700.0).toLong() - 1
-        val seg1 = floor(bottom / 700.0).toLong() + 1
-        // Pavements
+    private fun segRange(): LongRange {
+        val seg0 = floor((camY + gTop) / 700.0).toLong() - 1
+        val seg1 = floor((camY + gBot) / 700.0).toLong() + 1
+        return seg0..seg1
+    }
+
+    private fun drawGround(c: Canvas) {
+        val y0 = gTop - 30000f
+        val y1 = gBot + 50f
+        // City ground beyond the pavements
+        fill.color = lerpColor(hex(0xFF5B5852), hex(0xFF3B3A38), wet * 0.6f)
+        c.drawRect(-60000f, y0, 61000f, y1, fill)
         fill.color = lerpColor(hex(0xFFB9B4AA), hex(0xFF7E7B76), wet * 0.6f)
-        c.drawRect(92f, -10f, roadL, worldH + 10f, fill)
-        c.drawRect(roadR, -10f, 908f, worldH + 10f, fill)
+        c.drawRect(92f, y0, roadL, y1, fill)
+        c.drawRect(roadR, y0, 908f, y1, fill)
         line.color = withAlpha(hex(0xFF8F8A80), 160)
         line.strokeWidth = 1.5f
-        val off = (((-top) % 40.0 + 40.0) % 40.0).toFloat()
-        var y = off - 40f
-        while (y < worldH + 40f) {
+        val off = ((((-camY) % 40.0) + 40.0) % 40.0).toFloat()
+        var y = off + floor(gTop / 40f) * 40f - 40f
+        while (y < gBot + 40f) {
             c.drawLine(92f, y, roadL, y, line)
             c.drawLine(roadR, y, 908f, y, line)
             y += 40f
         }
-        c.drawLine(131f, -10f, 131f, worldH + 10f, line)
-        c.drawLine(869f, -10f, 869f, worldH + 10f, line)
-        // Kerbs
+        c.drawLine(131f, y0, 131f, y1, line)
+        c.drawLine(869f, y0, 869f, y1, line)
         fill.color = hex(0xFFD7D3CB)
-        c.drawRect(roadL - 8f, -10f, roadL, worldH + 10f, fill)
-        c.drawRect(roadR, -10f, roadR + 8f, worldH + 10f, fill)
-        // Rooftops
-        for (seg in seg0..seg1) {
-            for (side in 0..1) {
-                val r = segRandom(seg, side)
-                var yy = seg * 700.0
-                while (yy < (seg + 1) * 700.0) {
-                    val len = 160.0 + r.nextFloat() * 260.0
-                    val y0 = (yy - camY).toFloat() + 6f
-                    val y1 = (min(yy + len, (seg + 1) * 700.0) - camY).toFloat() - 6f
-                    val x0 = if (side == 0) -20f else 914f
-                    val x1 = if (side == 0) 86f else 1020f
-                    val col = intArrayOf(hex(0xFF8A8075), hex(0xFF6E6A66), hex(0xFFA0705A), hex(0xFF5E6A72), hex(0xFF9C9488))[r.nextInt(5)]
-                    fill.color = lerpColor(col, hex(0xFF000000), 0.25f)
-                    c.drawRect(x0, y0, x1, y1, fill)
-                    fill.color = lerpColor(col, hex(0xFF2A2D33), wet * 0.3f)
-                    c.drawRect(x0 + 4f, y0 + 4f, x1 - 4f, y1 - 4f, fill)
-                    when (r.nextInt(4)) {
-                        0 -> { fill.color = hex(0xFFD5D8DB); c.drawCircle((x0 + x1) / 2f, (y0 + y1) / 2f, 22f, fill); fill.color = hex(0xFFAEB2B6); c.drawCircle((x0 + x1) / 2f, (y0 + y1) / 2f, 14f, fill) }
-                        1 -> { fill.color = hex(0xFF9EA4AA); c.drawRect(x0 + 16f, y0 + 20f, x0 + 50f, y0 + 54f, fill); fill.color = hex(0xFF6B7176); c.drawCircle(x0 + 33f, y0 + 37f, 12f, fill) }
-                        2 -> { fill.color = hex(0xFF2B3A55); var py = y0 + 14f; while (py < y1 - 30f) { c.drawRect(x0 + 12f, py, x1 - 12f, py + 22f, fill); py += 28f } }
-                        else -> {}
-                    }
-                    yy += len
-                }
-            }
-        }
+        c.drawRect(roadL - 8f, y0, roadL, y1, fill)
+        c.drawRect(roadR, y0, roadR + 8f, y1, fill)
     }
 
-    private fun drawRoad(c: Canvas, top: Double, bottom: Double) {
+    private fun drawRoad(c: Canvas) {
+        val y0 = gTop - 30000f
+        val y1 = gBot + 50f
         val asphalt = lerpColor(hex(0xFF45484D), hex(0xFF2A2D32), wet)
         fill.color = asphalt
-        c.drawRect(roadL, -10f, roadR, worldH + 10f, fill)
-        val seg0 = floor(top / 700.0).toLong() - 1
-        val seg1 = floor(bottom / 700.0).toLong() + 1
-        for (seg in seg0..seg1) {
+        c.drawRect(roadL, y0, roadR, y1, fill)
+        for (seg in segRange()) {
             val r = segRandom(seg, 9)
-            // Patches and manholes
             repeat(2) {
                 val px = roadL + 20f + r.nextFloat() * (roadR - roadL - 120f)
                 val py = (seg * 700.0 + r.nextFloat() * 600.0 - camY).toFloat()
@@ -1046,7 +1111,6 @@ class TaxiScene {
             line.color = hex(0xFF54575C); line.strokeWidth = 2f
             c.drawCircle(mx + 30f, my, 20f, line)
             c.drawLine(mx + 16f, my, mx + 44f, my, line)
-            // Puddles when wet
             if (wet > 0.2f && r.nextFloat() < 0.7f) {
                 val px = roadL + 60f + r.nextFloat() * (roadR - roadL - 120f)
                 val py = (seg * 700.0 + r.nextFloat() * 700.0 - camY).toFloat()
@@ -1060,7 +1124,6 @@ class TaxiScene {
                     c.drawOval(px - 20f * k, py - 8f * k, px + 20f * k, py + 8f * k, line)
                 }
             }
-            // Zebra crossing every few blocks
             if (seg % 5 == 0L) {
                 val zy = (seg * 700.0 + 100.0 - camY).toFloat()
                 fill.color = withAlpha(hex(0xFFF2F0EA), 225)
@@ -1072,28 +1135,27 @@ class TaxiScene {
                 c.drawRect(roadL + 2f, zy + 150f, roadR - 2f, zy + 162f, fill)
             }
         }
-        // Lane markings
-        val dashOff = ((((-top) % 120.0) + 120.0) % 120.0).toFloat()
+        val dashOff = ((((-camY) % 120.0) + 120.0) % 120.0).toFloat()
         fill.color = withAlpha(hex(0xFFF2F0EA), 220)
+        val start = dashOff + floor(gTop / 120f) * 120f - 120f
         for (lx in floatArrayOf(roadL + laneW, roadL + laneW * 3f)) {
-            var y = dashOff - 120f
-            while (y < worldH + 120f) {
+            var y = start
+            while (y < gBot + 120f) {
                 c.drawRect(lx - 4f, y, lx + 4f, y + 60f, fill)
                 y += 120f
             }
         }
         fill.color = hex(0xFFE7B416)
-        c.drawRect(500f - 9f, -10f, 500f - 3f, worldH + 10f, fill)
-        c.drawRect(500f + 3f, -10f, 500f + 9f, worldH + 10f, fill)
+        c.drawRect(500f - 9f, y0, 500f - 3f, y1, fill)
+        c.drawRect(500f + 3f, y0, 500f + 9f, y1, fill)
         fill.color = withAlpha(hex(0xFFF2F0EA), 200)
-        c.drawRect(roadL + 6f, -10f, roadL + 12f, worldH + 10f, fill)
-        c.drawRect(roadR - 12f, -10f, roadR - 6f, worldH + 10f, fill)
-        // Wet sheen streaks
+        c.drawRect(roadL + 6f, y0, roadL + 12f, y1, fill)
+        c.drawRect(roadR - 12f, y0, roadR - 6f, y1, fill)
         if (wet > 0.05f) {
             fill.color = withAlpha(hex(0xFFFFFFFF), (18 * wet).toInt())
             for (k in 0 until 5) {
                 val x = roadL + 40f + k * 140f
-                c.drawRect(x, -10f, x + 50f, worldH + 10f, fill)
+                c.drawRect(x, y0, x + 50f, y1, fill)
             }
         }
     }
@@ -1101,7 +1163,7 @@ class TaxiScene {
     private fun drawDecals(c: Canvas) {
         for (d in decals) {
             val y0 = (d.y0 - camY).toFloat()
-            if (y0 < -100f || y0 > worldH + 100f) continue
+            if (y0 < gTop - 100f || y0 > gBot + 100f) continue
             when (d.kind) {
                 0 -> {
                     line.color = withAlpha(d.color, 120)
@@ -1109,7 +1171,6 @@ class TaxiScene {
                     c.drawLine(d.x0, y0, d.x1, (d.y1 - camY).toFloat(), line)
                 }
                 1 -> {
-                    // Cartoon splat
                     fill.color = withAlpha(d.color, 215)
                     c.drawCircle(d.x0, y0, d.size, fill)
                     val n = 6
@@ -1125,75 +1186,158 @@ class TaxiScene {
 
     private fun drawParticles(c: Canvas, ground: Boolean) {
         for (p in particles) {
-            val isGround = p.kind == 2 || p.kind == 5 || p.kind == 6
+            val isGround = p.kind == 2 || p.kind == 5 || p.kind == 6 || p.kind == 7
             if (isGround != ground) continue
             val sy = (p.wy - camY).toFloat()
-            if (sy < -100f || sy > worldH + 100f) continue
+            if (sy < gTop - 100f || sy > gBot + 100f) continue
             val a = clamp01(p.life / p.max)
-            when (p.kind) {
-                0 -> { fill.color = withAlpha(p.color, (a * 110f).toInt()); c.drawCircle(p.x, sy, p.size, fill) }
-                1 -> { line.color = withAlpha(p.color, (a * 255f).toInt()); line.strokeWidth = p.size; c.drawLine(p.x, sy, p.x - p.vx * 0.02f, sy - p.vy * 0.02f, line) }
-                2 -> { fill.color = withAlpha(p.color, (min(1f, a * 3f) * 200f).toInt()); c.save(); c.rotate(Math.toDegrees(p.rot.toDouble()).toFloat(), p.x, sy); c.drawRect(p.x - p.size / 2f, sy - p.size / 2f, p.x + p.size / 2f, sy + p.size / 2f, fill); c.restore() }
-                3 -> { fill.color = withAlpha(p.color, (a * 80f).toInt()); c.drawCircle(p.x, sy, p.size * (1.5f - a), fill) }
-                4 -> { line.color = withAlpha(p.color, (a * 160f).toInt()); line.strokeWidth = 3f; c.drawLine(p.x, sy - p.size / 2f, p.x, sy + p.size / 2f, line) }
-                5 -> {
-                    c.save(); c.rotate(Math.toDegrees(p.rot.toDouble()).toFloat(), p.x, sy)
-                    fill.color = p.color; c.drawRect(p.x - p.size, sy - p.size * 0.8f, p.x + p.size, sy + p.size * 0.8f, fill)
-                    line.color = lerpColor(p.color, hex(0xFF000000), 0.3f); line.strokeWidth = 2f
-                    c.drawLine(p.x - p.size, sy, p.x + p.size, sy, line)
-                    c.restore()
+            if (ground) {
+                when (p.kind) {
+                    2 -> { fill.color = withAlpha(p.color, (min(1f, a * 3f) * 200f).toInt()); c.save(); c.rotate(Math.toDegrees(p.rot.toDouble()).toFloat(), p.x, sy); c.drawRect(p.x - p.size / 2f, sy - p.size / 2f, p.x + p.size / 2f, sy + p.size / 2f, fill); c.restore() }
+                    5 -> {
+                        c.save(); c.rotate(Math.toDegrees(p.rot.toDouble()).toFloat(), p.x, sy)
+                        fill.color = p.color; c.drawRect(p.x - p.size, sy - p.size * 0.8f, p.x + p.size, sy + p.size * 0.8f, fill)
+                        line.color = lerpColor(p.color, hex(0xFF000000), 0.3f); line.strokeWidth = 2f
+                        c.drawLine(p.x - p.size, sy, p.x + p.size, sy, line)
+                        c.restore()
+                    }
+                    6 -> { fill.color = p.color; c.drawCircle(p.x, sy, p.size, fill); fill.color = hex(0xFF8A8F95); c.drawCircle(p.x, sy, p.size * 0.4f, fill) }
+                    7 -> { fill.color = withAlpha(p.color, (a * 230f).toInt()); c.drawCircle(p.x, sy, p.size, fill) }
                 }
-                6 -> { fill.color = p.color; c.drawCircle(p.x, sy, p.size, fill); fill.color = hex(0xFF8A8F95); c.drawCircle(p.x, sy, p.size * 0.4f, fill) }
-                7 -> { fill.color = withAlpha(p.color, (a * 230f).toInt()); c.drawCircle(p.x, sy, p.size, fill) }
+                continue
+            }
+            // Airborne particles are projected so smoke rises and sparks fly in 3D
+            val height = when (p.kind) {
+                0 -> 50.0 + (1f - a) * 160.0
+                1 -> 30.0
+                3 -> 20.0
+                4 -> 60.0
+                9 -> 40.0 + sin(p.rot) * 30.0
+                else -> 30.0
+            }
+            if (!proj.project(p.x.toDouble(), height, p.wy, tmp)) continue
+            val k = (proj.f / tmp[2]).toFloat()
+            val x = tmp[0]
+            val y = tmp[1]
+            when (p.kind) {
+                0 -> { fill.color = withAlpha(p.color, (a * 110f).toInt()); c.drawCircle(x, y, p.size * k, fill) }
+                1 -> { line.color = withAlpha(p.color, (a * 255f).toInt()); line.strokeWidth = p.size * k; c.drawLine(x, y, x - p.vx * 0.02f * k, y - p.vy * 0.02f * k, line) }
+                3 -> { fill.color = withAlpha(p.color, (a * 80f).toInt()); c.drawCircle(x, y, p.size * (1.5f - a) * k, fill) }
+                4 -> { line.color = withAlpha(p.color, (a * 160f).toInt()); line.strokeWidth = 3f; c.drawLine(x, y - p.size / 2f * k, x, y + p.size / 2f * k, line) }
                 9 -> {
-                    c.save(); c.rotate(Math.toDegrees(p.rot.toDouble()).toFloat(), p.x, sy)
+                    c.save(); c.rotate(Math.toDegrees(p.rot.toDouble()).toFloat(), x, y)
                     fill.color = withAlpha(p.color, (min(1f, a * 2f) * 230f).toInt())
-                    c.drawOval(p.x - p.size, sy - p.size * 0.5f, p.x + p.size, sy + p.size * 0.5f, fill)
+                    c.drawOval(x - p.size * k, y - p.size * 0.5f * k, x + p.size * k, y + p.size * 0.5f * k, fill)
                     c.restore()
                 }
             }
         }
     }
 
-    private fun drawTrees(c: Canvas, top: Double, bottom: Double) {
-        val seg0 = floor(top / 700.0).toLong() - 1
-        val seg1 = floor(bottom / 700.0).toLong() + 1
-        val sway = sin(t * 2.2f) * 6f * windy
-        for (seg in seg0..seg1) {
+    // ------------------------------------------------------------ 3D objects
+
+    private class Item(var kind: Int, var depth: Double, var ref: Any?, var x: Double, var z: Double, var a: Double, var b: Double, var h: Double, var color: Int, var color2: Int, var seed: Int)
+
+    private val items = ArrayList<Item>()
+    private var itemCount = 0
+
+    private fun item(kind: Int, depth: Double, ref: Any?, x: Double, z: Double): Item {
+        if (itemCount >= items.size) items += Item(0, 0.0, null, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0)
+        val it = items[itemCount++]
+        it.kind = kind; it.depth = depth; it.ref = ref; it.x = x; it.z = z
+        return it
+    }
+
+    private fun drawObjects(c: Canvas) {
+        itemCount = 0
+        val zFar = camY + gTop - 200.0
+        val zNear = camY + gBot + 300.0
+        // Buildings along both sides
+        for (seg in segRange()) {
+            for (side in 0..1) {
+                val r = segRandom(seg, side)
+                var zz = seg * 700.0
+                while (zz < (seg + 1) * 700.0) {
+                    val len = 160.0 + r.nextFloat() * 260.0
+                    val z0 = zz + 8.0
+                    val z1 = min(zz + len, (seg + 1) * 700.0) - 8.0
+                    val h = 140.0 + r.nextFloat() * 520.0
+                    val col = intArrayOf(hex(0xFFB8AFA2), hex(0xFF8E959C), hex(0xFFC28A6E), hex(0xFF7D8C9A), hex(0xFFD3C7B0))[r.nextInt(5)]
+                    val roof = intArrayOf(hex(0xFF8A8075), hex(0xFF6E6A66), hex(0xFFA0705A), hex(0xFF5E6A72))[r.nextInt(4)]
+                    val sd = r.nextInt(1000)
+                    zz += len
+                    if (z1 < zFar - 800.0 || z0 > zNear) continue
+                    val x0 = if (side == 0) -420.0 else 914.0
+                    val x1 = if (side == 0) 86.0 else 1420.0
+                    val itb = item(0, proj.depth((x0 + x1) / 2.0, h / 2.0, (z0 + z1) / 2.0), null, x0, z0)
+                    itb.a = x1; itb.b = z1; itb.h = h; itb.color = col; itb.color2 = roof; itb.seed = sd
+                }
+            }
+            // Street trees and lamps
             for (side in 0..1) {
                 val r = segRandom(seg, 20 + side)
-                val baseX = if (side == 0) 128f else 872f
-                // Street lamp
-                val ly = (seg * 700.0 + 520.0 - camY).toFloat()
-                line.color = hex(0xFF3A3D42); line.strokeWidth = 5f
+                val baseX = if (side == 0) 128.0 else 872.0
                 val dir = if (side == 0) 1f else -1f
-                c.drawLine(baseX, ly, baseX + dir * 56f, ly, line)
-                fill.color = hex(0xFF2A2C30)
-                c.drawCircle(baseX, ly, 7f, fill)
-                fill.color = hex(0xFFE9E4CF)
-                c.drawRoundRect(baseX + dir * 50f - 9f, ly - 6f, baseX + dir * 50f + 9f, ly + 6f, 4f, 4f, fill)
-                // Trees
-                repeat(2) { k ->
-                    val ty = (seg * 700.0 + 120.0 + k * 300.0 + r.nextFloat() * 120.0 - camY).toFloat()
-                    val rad = 52f + r.nextFloat() * 22f
-                    val tx = baseX + dir * (r.nextFloat() * 20f) + sway
-                    fill.color = withAlpha(hex(0xFF000000), 50)
-                    c.drawCircle(tx + 10f, ty + 14f, rad, fill)
-                    fill.color = hex(0xFF2E5A2E)
-                    c.drawCircle(tx, ty, rad, fill)
-                    fill.color = hex(0xFF3E7438)
-                    c.drawCircle(tx - rad * 0.22f, ty - rad * 0.22f, rad * 0.68f, fill)
-                    fill.color = hex(0xFF54914A)
-                    c.drawCircle(tx - rad * 0.34f, ty - rad * 0.36f, rad * 0.32f, fill)
+                val lz = seg * 700.0 + 520.0
+                if (lz in zFar..zNear) {
+                    val it = item(2, proj.depth(baseX, 100.0, lz), null, baseX, lz)
+                    it.a = dir.toDouble()
                 }
-                // Hydrant or bin
-                if (r.nextFloat() < 0.6f) {
-                    val hy = (seg * 700.0 + 60.0 + r.nextFloat() * 500.0 - camY).toFloat()
-                    fill.color = if (r.nextBoolean()) hex(0xFFC62828) else hex(0xFF37474F)
-                    c.drawCircle(baseX - dir * 18f, hy, 9f, fill)
+                repeat(2) { k ->
+                    val tz = seg * 700.0 + 120.0 + k * 300.0 + r.nextFloat() * 120.0
+                    val tx = baseX + dir * (r.nextFloat() * 20.0)
+                    if (tz in zFar..zNear) {
+                        val it = item(1, proj.depth(tx, 100.0, tz), null, tx, tz)
+                        it.a = 0.85 + r.nextFloat() * 0.35
+                    }
                 }
             }
         }
+        for (v in vehicles) {
+            if (v.wy < zFar - 600.0 || v.wy > zNear) continue
+            item(3, proj.depth(v.x.toDouble(), 40.0, v.wy), v, v.x.toDouble(), v.wy)
+        }
+        item(3, proj.depth(taxi.x.toDouble(), 40.0, taxi.wy), taxi, taxi.x.toDouble(), taxi.wy)
+        // Far to near
+        val list = items.subList(0, itemCount)
+        list.sortByDescending { it.depth }
+        val shadeDay = lerp(0.55f, 1f, daylight) * (1f - nightK)
+        for (it in list) {
+            when (it.kind) {
+                0 -> buildings.draw(c, proj, it.x, it.a, it.z, it.b, it.h, lerpColor(it.color, hex(0xFF081028), nightK), lerpColor(it.color2, hex(0xFF081028), nightK), it.seed, lit, litCount)
+                1 -> {
+                    val sway = sin(t * 2.2f + it.z.toFloat() * 0.01f) * 0.05f * windy
+                    world3d.render(c, proj, Models3D.tree, it.x, 0.0, it.z, 0f, sway, it.a.toFloat(), shadeDay)
+                }
+                2 -> world3d.render(c, proj, Models3D.lamp(it.a.toFloat()), it.x, 0.0, it.z, 0f, 0f, 1f, shadeDay)
+                3 -> drawVehicle3d(c, it.ref as Vehicle, shadeDay)
+            }
+        }
+    }
+
+    private fun drawVehicle3d(c: Canvas, v: Vehicle, shade: Float) {
+        val m = if (v.rider != null) Models3D.vehicle(v.type, v.color, 0, 0) else Models3D.vehicle(v.type, v.color, v.riderHelmet, v.riderShirt)
+        var roll = v.roll
+        var lift = 0.0
+        if (v.fallen) roll = if (v.vx >= 0f) 1.45f else -1.45f
+        if (roll != 0f) {
+            // Keep a rolled vehicle resting on its side or roof instead of sinking into the road
+            val halfW = v.w / 2f
+            val hgt = when (v.type) {
+                VType.TRUCK -> 170f
+                VType.MINIBUS -> 125f
+                VType.MOTORBIKE, VType.BICYCLE -> 120f
+                else -> 80f
+            }
+            var minY = 0f
+            for (cx in floatArrayOf(-halfW, halfW)) for (cy in floatArrayOf(0f, hgt)) {
+                val y = cx * sin(roll) + cy * cos(roll)
+                if (y < minY) minY = y
+            }
+            lift = (-minY).toDouble()
+        }
+        val dmg = if (v.damage > 0f) 1f - v.damage * 0.25f else 1f
+        world3d.render(c, proj, m, v.x.toDouble(), lift, v.wy, v.heading, roll, 1f, shade * dmg)
     }
 
     private fun drawRain(c: Canvas) {
@@ -1207,7 +1351,7 @@ class TaxiScene {
             }
             line.strokeWidth = 1.6f
             for (s in splashes) {
-                if (s[2] <= 0f) continue
+                if (s[2] <= 0f || s[1] < horizonY) continue
                 val k = 1f - s[2] / 0.45f
                 line.color = withAlpha(hex(0xFFFFFFFF), ((1f - k) * 150f).toInt())
                 c.drawOval(s[0] - 4f - 14f * k, s[1] - 2f - 6f * k, s[0] + 4f + 14f * k, s[1] + 2f + 6f * k, line)
@@ -1222,15 +1366,19 @@ class TaxiScene {
         }
     }
 
-    private fun drawFogAndNight(c: Canvas, top: Double, bottom: Double) {
+    private fun drawFogAndNight(c: Canvas) {
+        // Distance haze towards the horizon
+        val (_, skyBottom) = skyColors()
+        if (horizonY > -200f) {
+            val bandTop = max(horizonY - 10f, -50f)
+            fill.color = hex(0xFF000000)
+            fill.shader = android.graphics.LinearGradient(0f, bandTop, 0f, bandTop + worldH * 0.35f,
+                withAlpha(skyBottom, 230), withAlpha(skyBottom, 0), android.graphics.Shader.TileMode.CLAMP)
+            c.drawRect(-50f, bandTop, worldW + 50f, bandTop + worldH * 0.35f, fill)
+            fill.shader = null
+        }
         if (fog > 0.01f) {
             fill.color = withAlpha(lerpColor(hex(0xFF5A6470), hex(0xFFDDE2E5), daylight), (fog * 0.45f * 255f).toInt())
-            c.drawRect(-50f, -50f, worldW + 50f, worldH + 50f, fill)
-        }
-        val grey = profile.grey
-        val night = ((1f - daylight) * 0.62f + grey * 0.12f).coerceIn(0f, 0.8f)
-        if (night > 0.01f) {
-            fill.color = withAlpha(hex(0xFF081028), (night * 255f).toInt())
             c.drawRect(-50f, -50f, worldW + 50f, worldH + 50f, fill)
         }
         val warm = dusk * 0.12f
@@ -1238,26 +1386,63 @@ class TaxiScene {
             fill.color = withAlpha(hex(0xFFFF9248), (warm * 255f).toInt())
             c.drawRect(-50f, -50f, worldW + 50f, worldH + 50f, fill)
         }
-        val lit = smoothstep(0.65f, 0.15f, daylight) + fog * 0.4f
-        if (lit < 0.03f) return
-        // Street lamps
-        val seg0 = floor(top / 700.0).toLong() - 1
-        val seg1 = floor(bottom / 700.0).toLong() + 1
-        for (seg in seg0..seg1) for (side in 0..1) {
-            val ly = (seg * 700.0 + 520.0 - camY).toFloat()
-            val lx = if (side == 0) 178f else 822f
-            glow(c, lx, ly, 120f, hex(0xFFFFD58A), lit * 0.25f)
+        if (litK < 0.03f) return
+        // Lit office and flat windows
+        fill.color = withAlpha(hex(0xFFFFD27A), (litK * 200f).toInt().coerceAtMost(220))
+        for (i in 0 until litCount[0]) {
+            val o = i * 8
+            path.reset()
+            path.moveTo(lit[o], lit[o + 1]); path.lineTo(lit[o + 2], lit[o + 3]); path.lineTo(lit[o + 4], lit[o + 5]); path.lineTo(lit[o + 6], lit[o + 7]); path.close()
+            c.drawPath(path, fill)
         }
-        // Headlights and tail lights
-        for (v in vehicles) {
-            val sy = (v.wy - camY).toFloat()
-            if (sy < -400f || sy > worldH + 400f) continue
-            if (v.type == VType.BICYCLE) continue
-            lights(c, v, v.x, sy, lit)
+        // Headlamps and tail lamps on the vehicles themselves
+        for (v in vehicles) lampDots(c, v)
+        lampDots(c, taxi)
+        // The roof sign glows
+        if (proj.project(taxi.x.toDouble(), 92.0, taxi.wy + taxi.l * 0.07, tmp)) {
+            glow(c, tmp[0], tmp[1], 46f * (proj.f / tmp[2]).toFloat(), hex(0xFFFFE066), litK * 0.6f)
         }
-        lights(c, taxi, taxi.x, (taxi.wy - camY).toFloat(), lit)
-        // The taxi sign glows
-        glow(c, taxi.x, (taxi.wy - camY).toFloat() + taxi.l * 0.08f, 46f, hex(0xFFFFE066), lit * 0.6f)
+    }
+
+    private var nightK = 0f
+    private var litK = 0f
+
+    /** Street-lamp pools and headlight beams painted onto the road, under the cars. */
+    private fun drawGroundLights(c: Canvas) {
+        if (litK < 0.03f) return
+        c.save()
+        val far = camY + gTop - 2000.0
+        if (proj.groundMatrix(camY, camY + gBot, far, groundM)) {
+            c.concat(groundM)
+            for (seg in segRange()) for (side in 0..1) {
+                val ly = (seg * 700.0 + 520.0 - camY).toFloat()
+                val lx = if (side == 0) 178f else 822f
+                glow(c, lx, ly, 130f, hex(0xFFFFD58A), litK * 0.3f)
+            }
+            for (v in vehicles) {
+                val sy = (v.wy - camY).toFloat()
+                if (sy < gTop - 400f || sy > gBot + 400f) continue
+                if (v.type == VType.BICYCLE || v.roll != 0f || v.fallen) continue
+                lights(c, v, v.x, sy, litK * 2f)
+            }
+            lights(c, taxi, taxi.x, (taxi.wy - camY).toFloat(), litK * 2f)
+        }
+        c.restore()
+    }
+
+    private fun lampDots(c: Canvas, v: Vehicle) {
+        if (v.type == VType.BICYCLE || v.roll != 0f || v.fallen) return
+        val ch = cos(v.heading); val sh = sin(v.heading)
+        for (front in intArrayOf(-1, 1)) for (side in intArrayOf(-1, 1)) {
+            val lx = side * v.w * 0.32f
+            val lz = front * (v.l / 2f + 2f)
+            val wx = v.x + lx * ch - lz * sh
+            val wz = v.wy + (lx * sh + lz * ch)
+            if (!proj.project(wx.toDouble(), 30.0, wz, tmp)) continue
+            val k = (proj.f / tmp[2]).toFloat()
+            if (front < 0) glow(c, tmp[0], tmp[1], 16f * k, hex(0xFFFFF6D8), litK * 0.9f)
+            else glow(c, tmp[0], tmp[1], 10f * k, hex(0xFFFF2A1F), litK * 0.7f)
+        }
     }
 
     private fun lights(c: Canvas, v: Vehicle, sx: Float, sy: Float, lit: Float) {
@@ -1277,11 +1462,7 @@ class TaxiScene {
             fill.color = withAlpha(hex(0xFFFFF3CF), (lit * 16f / (k + 1)).toInt())
             c.drawPath(path, fill)
         }
-        fill.color = withAlpha(hex(0xFFFF3B30), (lit * 110f).toInt())
-        c.drawCircle(-v.w * 0.34f, v.l / 2f - 6f, 7f, fill)
-        c.drawCircle(v.w * 0.34f, v.l / 2f - 6f, 7f, fill)
         if (wet > 0.3f) {
-            // Reflections on the wet road
             fill.color = withAlpha(hex(0xFFFF3B30), (lit * 40f * wet).toInt())
             c.drawRect(-v.w * 0.4f, v.l / 2f, -v.w * 0.28f, v.l / 2f + 90f, fill)
             c.drawRect(v.w * 0.28f, v.l / 2f, v.w * 0.4f, v.l / 2f + 90f, fill)

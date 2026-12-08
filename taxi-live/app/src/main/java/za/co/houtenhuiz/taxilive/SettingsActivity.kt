@@ -539,6 +539,16 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
 
     private fun motionCard(): View {
         val card = card()
+        card.addView(slider("Camera tilt", Prefs.TILT, 60, 35, 90) { v ->
+            when {
+                v >= 86 -> "$v\u00B0 \u00B7 Top-down"
+                v >= 62 -> "$v\u00B0 \u00B7 Drone"
+                v >= 46 -> "$v\u00B0 \u00B7 Chase cam"
+                else -> "$v\u00B0 \u00B7 Street level"
+            }
+        })
+        card.addView(label("Lower angles show the skyline and the buildings rising up beside the road.", 12.5f, SUB), lp(match, wrap, dp(2f)))
+        card.addView(divider())
         card.addView(switchRow("Parallax", "The street shifts a little as you swipe home pages", prefs.getBoolean(Prefs.PARALLAX, true)) {
             prefs.edit().putBoolean(Prefs.PARALLAX, it).apply()
         }.first)

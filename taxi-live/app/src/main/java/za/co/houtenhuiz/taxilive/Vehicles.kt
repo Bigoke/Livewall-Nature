@@ -50,6 +50,9 @@ class Vehicle(val type: VType, var lane: Int, var x: Float, var wy: Double, var 
     var laneChangeCd = 2f
     var honk = 0f
     var cargoSpilled = false
+    var roll = 0f          // sideways roll after a big hit (radians)
+    var rollV = 0f
+    var rollTo = 0f
     val riderHelmet: Int
     val riderShirt: Int
 

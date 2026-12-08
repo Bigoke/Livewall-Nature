@@ -18,6 +18,7 @@ object Prefs {
     const val WEATHER_MODE = "weather_mode"
     const val TIME_MODE = "time_mode"
     const val PARALLAX = "parallax"
+    const val TILT = "camera_tilt"
     const val FPS = "fps"
     const val BATTERY_SAVER = "battery_saver"
     const val HAPTICS = "haptics"
@@ -51,7 +52,7 @@ object Prefs {
 
     val SETTING_KEYS = listOf(
         TAXI_SPEED, TRAFFIC, MINIBUSES, TRUCKS, MOTORBIKES, BICYCLES, GORE, BUBBLES, SHAKE,
-        WEATHER_MODE, TIME_MODE, PARALLAX, FPS, BATTERY_SAVER, HAPTICS, THUNDER,
+        WEATHER_MODE, TIME_MODE, PARALLAX, TILT, FPS, BATTERY_SAVER, HAPTICS, THUNDER,
         CLOCK_STYLE, CALENDAR_STYLE, CLOCK_THEME, CLOCK_POSITION, CLOCK_24H, CLOCK_ON_LOCK, UI_THEME
     )
 }
@@ -69,6 +70,7 @@ data class SceneSettings(
     val weatherMode: String = "live",
     val timeMode: String = "real",
     val parallax: Boolean = true,
+    val tilt: Int = 60,                  // 35 = low chase cam, 90 = straight down
     val fps: Int = 60,
     val batterySaver: Boolean = true,
     val haptics: Int = 2,
@@ -97,6 +99,7 @@ fun SharedPreferences.sceneSettings(): SceneSettings {
         weatherMode = str(Prefs.WEATHER_MODE, d.weatherMode),
         timeMode = str(Prefs.TIME_MODE, d.timeMode),
         parallax = getBoolean(Prefs.PARALLAX, d.parallax),
+        tilt = getInt(Prefs.TILT, d.tilt).coerceIn(35, 90),
         fps = str(Prefs.FPS, d.fps.toString()).toIntOrNull() ?: d.fps,
         batterySaver = getBoolean(Prefs.BATTERY_SAVER, d.batterySaver),
         haptics = str(Prefs.HAPTICS, d.haptics.toString()).toIntOrNull() ?: d.haptics,
