@@ -79,6 +79,8 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
     private lateinit var addBalloon: TextView
     private lateinit var permText: TextView
     private lateinit var permButton: TextView
+    private lateinit var permInfo: TextView
+    private lateinit var permSteps: LinearLayout
     private var lastError: String? = null
 
     private val match = ViewGroup.LayoutParams.MATCH_PARENT
@@ -566,10 +568,32 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
         }
         permText = label("", 13.5f, TEXT)
         perm.addView(permText)
-        permButton = pill("Allow \u201CDisplay over other apps\u201D") {
+        permSteps = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val steps = listOf(
+            "Tap \u201CDisplay over other apps\u201D below and try to switch Windvale on. Android will say it is a restricted setting. Tap OK.",
+            "Tap \u201CApp info\u201D below, then the \u22EE menu at the top right, then \u201CAllow restricted settings\u201D, and confirm with your PIN or fingerprint.",
+            "Tap \u201CDisplay over other apps\u201D again and switch Windvale on."
+        )
+        for ((n, st) in steps.withIndex()) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(label("${n + 1}", 13f, ACCENT, true), LinearLayout.LayoutParams(dp(20f), wrap))
+            row.addView(label(st, 13f, SUB), LinearLayout.LayoutParams(0, wrap, 1f))
+            permSteps.addView(row, lp(match, wrap, dp(8f)))
+        }
+        perm.addView(permSteps, lp(match, wrap, dp(4f)))
+        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        permButton = pill("Display over other apps") {
             open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         }
-        perm.addView(permButton, lp(wrap, wrap, dp(10f)))
+        buttons.addView(permButton)
+        permInfo = pill("App info") {
+            open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        }
+        buttons.addView(permInfo, LinearLayout.LayoutParams(wrap, wrap).apply { leftMargin = dp(8f) })
+        perm.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(buttons)
+        }, lp(match, wrap, dp(12f)))
         card.addView(perm, lp(match, wrap, dp(12f)))
         shortcutList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         card.addView(shortcutList, lp(match, wrap, dp(6f)))
@@ -588,8 +612,11 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
         if (!::permText.isInitialized) return
         val ok = ShortcutLauncher.canLaunch(this)
         permText.text = if (ok) "\u2713  Balloons can open apps from your wallpaper."
-        else "Android only lets a wallpaper open apps when \u201CDisplay over other apps\u201D is on for Windvale. Turn it on once and the balloons work."
-        permButton.visibility = if (ok) View.GONE else View.VISIBLE
+        else "Android only lets a wallpaper open apps when \u201CDisplay over other apps\u201D is on for Windvale. Because Windvale isn\u2019t from the Play Store, Android locks that switch until you allow it:"
+        val vis = if (ok) View.GONE else View.VISIBLE
+        permButton.visibility = vis
+        permInfo.visibility = vis
+        permSteps.visibility = vis
     }
 
     private fun describe(s: Shortcut): String {

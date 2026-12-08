@@ -31,6 +31,31 @@ class Model(
     val vertexCount get() = vx.size
     val triCount get() = tri.size / 3
 
+    // Smooth vertex normals (averaged over each primitive's faces)
+    val nx = FloatArray(vx.size)
+    val ny = FloatArray(vx.size)
+    val nz = FloatArray(vx.size)
+
+    init {
+        for (t in 0 until tri.size / 3) {
+            val a = tri[t * 3]; val b = tri[t * 3 + 1]; val c = tri[t * 3 + 2]
+            val ux = vx[b] - vx[a]; val uy = vy[b] - vy[a]; val uz = vz[b] - vz[a]
+            val wx = vx[c] - vx[a]; val wy = vy[c] - vy[a]; val wz = vz[c] - vz[a]
+            val fx = uy * wz - uz * wy
+            val fy = uz * wx - ux * wz
+            val fz = ux * wy - uy * wx
+            for (v in intArrayOf(a, b, c)) {
+                nx[v] += fx; ny[v] += fy; nz[v] += fz
+            }
+        }
+        for (i in vx.indices) {
+            val l = sqrt(nx[i] * nx[i] + ny[i] * ny[i] + nz[i] * nz[i])
+            if (l > 1e-6f) {
+                nx[i] /= l; ny[i] /= l; nz[i] /= l
+            }
+        }
+    }
+
     fun reset() {
         for (p in parts) p.angle = 0f
     }
@@ -100,7 +125,7 @@ class ModelBuilder {
         nt++
     }
 
-    fun ellipsoid(cx: Float, cy: Float, cz: Float, rx: Float, ry: Float, rz: Float, color: Int, segU: Int = 10, segV: Int = 6): ModelBuilder {
+    fun ellipsoid(cx: Float, cy: Float, cz: Float, rx: Float, ry: Float, rz: Float, color: Int, segU: Int = 14, segV: Int = 9): ModelBuilder {
         val top = vert(cx, cy + ry, cz)
         val rings = ArrayList<IntArray>()
         for (v in 1 until segV) {
@@ -129,7 +154,8 @@ class ModelBuilder {
     }
 
     /** Tapered tube from A to B with closed ends. */
-    fun tube(ax: Float, ay: Float, az: Float, bx: Float, by: Float, bz: Float, ra: Float, rb: Float, color: Int, sides: Int = 6): ModelBuilder {
+    fun tube(ax: Float, ay: Float, az: Float, bx: Float, by: Float, bz: Float, ra: Float, rb: Float, color: Int, sides0: Int = 8): ModelBuilder {
+        val sides = max(sides0, 7)
         var dx = bx - ax; var dy = by - ay; var dz = bz - az
         val len = sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(0.0001f)
         dx /= len; dy /= len; dz /= len
@@ -169,14 +195,18 @@ class ModelBuilder {
     )
 }
 
-/** Projects, shades, depth-sorts and draws models. One instance is shared by all animals. */
+/**
+ * Projects, smooth-shades, depth-sorts and draws models. On Android 10+ each model is
+ * drawn into a GPU layer at twice the screen resolution and scaled down, which gives
+ * clean anti-aliased edges. One instance is shared by all animals.
+ */
 class Renderer3D {
     private var cap = 0
     private var tx = FloatArray(0)
     private var ty = FloatArray(0)
     private var tz = FloatArray(0)
+    private var lv = FloatArray(0)
     private var depth = FloatArray(0)
-    private var shade = IntArray(0)
     private var order = IntArray(0)
     private var verts = FloatArray(0)
     private var colors = IntArray(0)
@@ -184,24 +214,35 @@ class Renderer3D {
     private val path = Path()
     private val r = FloatArray(9)
 
+    /** Screen pixels per canvas unit, set by the scene. */
+    var pixelScale = 1f
+    var supersample = true
+    private val nodes = ArrayList<Any>()
+    private var nodeIndex = 0
+    private var nodesFailed = false
+    private val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
     // Light from upper left, slightly in front
     private val lx = -0.42f
     private val ly = 0.78f
     private val lz = 0.47f
 
+    fun beginFrame() {
+        nodeIndex = 0
+    }
+
     private fun ensure(m: Model) {
         val n = max(m.vertexCount, m.triCount)
         if (n <= cap) return
         cap = n + 64
-        tx = FloatArray(cap); ty = FloatArray(cap); tz = FloatArray(cap)
-        depth = FloatArray(cap); shade = IntArray(cap); order = IntArray(cap)
+        tx = FloatArray(cap); ty = FloatArray(cap); tz = FloatArray(cap); lv = FloatArray(cap)
+        depth = FloatArray(cap); order = IntArray(cap)
         verts = FloatArray(cap * 6); colors = IntArray(cap * 3)
     }
 
     private fun computeParts(m: Model) {
         for ((i, p) in m.parts.withIndex()) {
             val out = p.m
-            // Local: T(p) * R(angle) * T(-p)
             val c = cos(p.angle); val s = sin(p.angle)
             when (p.axis) {
                 Model.AXIS_Z -> { r[0] = c; r[1] = -s; r[2] = 0f; r[3] = s; r[4] = c; r[5] = 0f; r[6] = 0f; r[7] = 0f; r[8] = 1f }
@@ -229,9 +270,8 @@ class Renderer3D {
     }
 
     /**
-     * Draws [m] with its origin (feet) at screen point (ox, oy).
+     * Draws [m] with its origin (feet) at (ox, oy) in canvas units.
      * yaw: 0 faces right, PI faces left, PI/2 faces the viewer.
-     * Returns screen bounds in [bounds].
      */
     fun render(
         c: Canvas, m: Model, yaw: Float, tilt: Float, scale: Float, ox: Float, oy: Float,
@@ -250,17 +290,26 @@ class Renderer3D {
             val x1 = pm[0] * x0 + pm[1] * y0 + pm[2] * z0 + pm[3]
             val y1 = pm[4] * x0 + pm[5] * y0 + pm[6] * z0 + pm[7]
             val z1 = pm[8] * x0 + pm[9] * y0 + pm[10] * z0 + pm[11]
-            // yaw around Y
             val x2 = x1 * cy - z1 * sy
             val z2 = x1 * sy + z1 * cy
-            // tilt around X (camera looks slightly down)
             val y3 = y1 * ct - z2 * st
             val z3 = z2 * ct + y1 * st
             tx[i] = x2 * scale
-            ty[i] = y3 * scale
+            ty[i] = ySign * y3 * scale * ys
             tz[i] = z3
+            // Smooth lighting from the rotated vertex normal
+            val n0 = m.nx[i]; val n1 = m.ny[i]; val n2 = m.nz[i]
+            val a1 = pm[0] * n0 + pm[1] * n1 + pm[2] * n2
+            val b1 = pm[4] * n0 + pm[5] * n1 + pm[6] * n2
+            val c1 = pm[8] * n0 + pm[9] * n1 + pm[10] * n2
+            val a2 = a1 * cy - c1 * sy
+            val c2 = a1 * sy + c1 * cy
+            val b3 = b1 * ct - c2 * st
+            val c3 = c2 * ct + b1 * st
+            val d = a2 * lx + b3 * ly + c3 * lz
+            lv[i] = 0.56f + 0.5f * max(0f, d) + 0.08f * max(0f, c3)
             val sx = ox + tx[i]
-            val syy = oy + ySign * ty[i] * ys
+            val syy = oy + ty[i]
             if (sx < minX) minX = sx
             if (sx > maxX) maxX = sx
             if (syy < minY) minY = syy
@@ -270,73 +319,102 @@ class Renderer3D {
 
         var visible = 0
         val tri = m.tri
+        val flip = if (mirror) -1f else 1f
         for (t in 0 until m.triCount) {
             val a = tri[t * 3]; val b = tri[t * 3 + 1]; val d = tri[t * 3 + 2]
-            val ux = tx[b] - tx[a]; val uy = ty[b] - ty[a]; val uz = (tz[b] - tz[a]) * scale
-            val wx = tx[d] - tx[a]; val wy = ty[d] - ty[a]; val wz = (tz[d] - tz[a]) * scale
-            var nx = uy * wz - uz * wy
-            var ny = uz * wx - ux * wz
-            var nz = ux * wy - uy * wx
-            if (nz <= 0f) continue
-            val nl = sqrt(nx * nx + ny * ny + nz * nz)
-            if (nl < 1e-6f) continue
-            nx /= nl; ny /= nl; nz /= nl
-            val dot = max(0f, nx * lx + ny * ly + nz * lz)
-            val light = 0.58f + 0.47f * dot
+            // Facing test in screen space (y down), flipped for reflections
+            val cross = (tx[b] - tx[a]) * (ty[d] - ty[a]) - (ty[b] - ty[a]) * (tx[d] - tx[a])
+            if (cross * flip >= 0f) continue
             depth[visible] = tz[a] + tz[b] + tz[d]
-            shade[visible] = shadeColor(m.triColor[t], light, alpha, tint, tintAmount)
             order[visible] = t
             visible++
         }
+        if (visible == 0) return
         sort(0, visible - 1)
 
-        val useVertices = Build.VERSION.SDK_INT >= 29 || !c.isHardwareAccelerated
-        if (useVertices) {
-            var vi = 0
-            var ci = 0
-            for (k in 0 until visible) {
-                val t = order[k]
-                val col = shade[k]
-                for (j in 0 until 3) {
-                    val v = tri[t * 3 + j]
-                    verts[vi++] = ox + tx[v]
-                    verts[vi++] = oy + ySign * ty[v] * ys
-                    colors[ci++] = col
-                }
+        var vi = 0
+        var ci = 0
+        for (k in 0 until visible) {
+            val t = order[k]
+            val base = m.triColor[t]
+            for (j in 0 until 3) {
+                val v = tri[t * 3 + j]
+                verts[vi++] = tx[v]
+                verts[vi++] = ty[v]
+                colors[ci++] = shadeColor(base, lv[v], alpha, tint, tintAmount)
             }
+        }
+
+        val hw = c.isHardwareAccelerated
+        if (hw && Build.VERSION.SDK_INT >= 29 && supersample && !nodesFailed) {
+            try {
+                drawSupersampled(c, vi, ox, oy, minX - ox, minY - oy, maxX - ox, maxY - oy)
+                return
+            } catch (_: Throwable) {
+                nodesFailed = true
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 29 || !hw) {
+            c.save()
+            c.translate(ox, oy)
             paint.color = -1
             c.drawVertices(Canvas.VertexMode.TRIANGLES, vi, verts, 0, null, 0, colors, 0, null, 0, 0, paint)
+            c.restore()
         } else {
             for (k in 0 until visible) {
-                val t = order[k]
                 path.reset()
                 for (j in 0 until 3) {
-                    val v = tri[t * 3 + j]
-                    val px = ox + tx[v]
-                    val py = oy + ySign * ty[v] * ys
+                    val px = ox + verts[(k * 3 + j) * 2]
+                    val py = oy + verts[(k * 3 + j) * 2 + 1]
                     if (j == 0) path.moveTo(px, py) else path.lineTo(px, py)
                 }
                 path.close()
-                paint.color = shade[k]
+                paint.color = colors[k * 3]
                 c.drawPath(path, paint)
             }
         }
     }
 
+    @android.annotation.TargetApi(29)
+    private fun drawSupersampled(c: Canvas, count: Int, ox: Float, oy: Float, l: Float, t: Float, rr: Float, b: Float) {
+        val k = pixelScale * 2f
+        val pad = 3f
+        val w = ((rr - l + pad * 2f) * k).toInt().coerceIn(1, 4096)
+        val h = ((b - t + pad * 2f) * k).toInt().coerceIn(1, 4096)
+        if (nodeIndex >= nodes.size) nodes += android.graphics.RenderNode("windvale-3d-${nodes.size}")
+        val node = nodes[nodeIndex++] as android.graphics.RenderNode
+        node.setPosition(0, 0, w, h)
+        node.setUseCompositingLayer(true, layerPaint)
+        val rc = node.beginRecording(w, h)
+        try {
+            rc.scale(k, k)
+            rc.translate(-l + pad, -t + pad)
+            paint.color = -1
+            rc.drawVertices(Canvas.VertexMode.TRIANGLES, count, verts, 0, null, 0, colors, 0, null, 0, 0, paint)
+        } finally {
+            node.endRecording()
+        }
+        c.save()
+        c.translate(ox + l - pad, oy + t - pad)
+        c.scale(1f / k, 1f / k)
+        c.drawRenderNode(node)
+        c.restore()
+    }
+
     private fun shadeColor(base: Int, light: Float, alpha: Float, tint: Int, tintAmount: Float): Int {
-        var r = ((base shr 16) and 0xFF) * light
+        var rr = ((base shr 16) and 0xFF) * light
         var g = ((base shr 8) and 0xFF) * light
         var b = (base and 0xFF) * light
         if (tintAmount > 0f) {
-            r = lerp(r, ((tint shr 16) and 0xFF).toFloat(), tintAmount)
+            rr = lerp(rr, ((tint shr 16) and 0xFF).toFloat(), tintAmount)
             g = lerp(g, ((tint shr 8) and 0xFF).toFloat(), tintAmount)
             b = lerp(b, (tint and 0xFF).toFloat(), tintAmount)
         }
         val a = (((base ushr 24) and 0xFF) * alpha).toInt().coerceIn(0, 255)
-        return (a shl 24) or (min(255f, r).toInt() shl 16) or (min(255f, g).toInt() shl 8) or min(255f, b).toInt()
+        return (a shl 24) or (min(255f, rr).toInt() shl 16) or (min(255f, g).toInt() shl 8) or min(255f, b).toInt()
     }
 
-    /** Sorts visible triangles far to near (ascending depth), keeping shade/order in step. */
+    /** Sorts visible triangles far to near (ascending depth). */
     private fun sort(lo0: Int, hi0: Int) {
         var lo = lo0
         var hi = hi0
@@ -350,7 +428,6 @@ class Renderer3D {
                 if (i <= j) {
                     val d = depth[i]; depth[i] = depth[j]; depth[j] = d
                     val o = order[i]; order[i] = order[j]; order[j] = o
-                    val s = shade[i]; shade[i] = shade[j]; shade[j] = s
                     i++; j--
                 }
             }

@@ -60,9 +60,11 @@ class World(private val seed: Long) {
         private val HAZE = floatArrayOf(0.5f, 0.28f, 0.14f, 0.04f, 0f)
     }
 
-    enum class PropType { WINDMILL, CABIN, BARN, FENCE, POND, RIVER, BUSH, ROCK, FLOWERS, OAK, LAKE_ROCK, REEDS, LILY, JETTY, ISLAND }
+    enum class PropType { WINDMILL, CABIN, BARN, FENCE, POND, RIVER, BUSH, ROCK, FLOWERS, OAK, LAKE_ROCK, REEDS, LILY, JETTY, ISLAND, FIELD, HAYBALE, CACTUS, LEAVES }
 
-    class Prop(val type: PropType, val x: Float, val y: Float, val s: Float, val seed: Int) {
+    enum class Biome { ALPINE, FARMLAND, MESA, CLIFFS, AUTUMN }
+
+    class Prop(val type: PropType, val x: Float, val y: Float, val s: Float, val seed: Int, val variant: Int = 0) {
         var angle = (seed % 360).toFloat()
         var spin = 0f
         var path: Path? = null
@@ -71,7 +73,7 @@ class World(private val seed: Long) {
     private class Shape(val path: Path, val color: Int, val clip: Path? = null)
     private class Fall(val x: Float, val top: Float, val bottom: Float, val w: Float)
     private class Tree(val x: Float, val base: Float, val h: Float, val w: Float, val dark: Int, val light: Int,
-                       val phase: Float, val speed: Float, val round: Boolean) {
+                       val phase: Float, val speed: Float, val round: Boolean, val trunk: Boolean = round) {
         val darkPath = Path()
         val lightPath = Path()
     }
@@ -82,6 +84,8 @@ class World(private val seed: Long) {
         val trees = ArrayList<Tree>()
         val props = ArrayList<Prop>()
         var ground: Path? = null
+        var groundColor = hex(0xFF4F7C2E)
+        var stripColor = hex(0xFF2F5531)
     }
 
     private val cache = Array(5) { HashMap<Long, Chunk>() }
@@ -95,6 +99,17 @@ class World(private val seed: Long) {
     }
     private val scratch = Path()
 
+    /** Each stretch of about 5200 camera units is one biome; neighbours always differ. */
+    fun biomeAt(layer: Int, layerX: Double): Biome {
+        val camPos = (layerX - 500.0) / FACTOR[layer]
+        val region = floor(camPos / 5200.0).toLong()
+        val hbit = if (region == 0L) 0L else (Random(seed + region * 977L).nextInt(2)).toLong()
+        val idx = (((2L * region + hbit) % 5L) + 5L) % 5L
+        return Biome.values()[idx.toInt()]
+    }
+
+    private fun biomeOf(layer: Int, index: Long) = biomeAt(layer, index * CW.toDouble() + CW / 2.0)
+
     fun groundTop(xm: Double, h: Float): Float =
         h * (0.585f + 0.010f * sin((xm / 210.0 + 1.3).toFloat()) + 0.006f * sin((xm / 83.0 + 0.4).toFloat()))
 
@@ -107,11 +122,12 @@ class World(private val seed: Long) {
         map[index]?.let { return it }
         val ch = Chunk()
         val r = Random(seed * 31 + layer * 1_000_003L + index * 7919L)
+        val biome = biomeOf(layer, index)
         when (layer) {
-            FAR -> genFar(ch, r, env)
-            MID -> genMid(ch, r, env)
-            FOREST -> genForest(ch, r, env)
-            MEADOW -> genMeadow(ch, r, env, index)
+            FAR -> genFar(ch, r, env, biome)
+            MID -> genMid(ch, r, env, biome)
+            FOREST -> genForest(ch, r, env, biome)
+            MEADOW -> genMeadow(ch, r, env, index, biome)
             SHORE -> genShore(ch, r, env)
         }
         map[index] = ch
@@ -164,70 +180,283 @@ class World(private val seed: Long) {
         }
     }
 
-    private fun genFar(ch: Chunk, r: Random, env: Env) {
+    private fun genFar(ch: Chunk, r: Random, env: Env, biome: Biome) {
         val n = 2 + r.nextInt(2)
+        val (light, shade) = when (biome) {
+            Biome.MESA -> hex(0xFFC4A193) to hex(0xFFB08D80)
+            Biome.AUTUMN -> hex(0xFF95A3AE) to hex(0xFF84939F)
+            else -> hex(0xFF8EA2AD) to hex(0xFF7D929E)
+        }
         for (i in 0 until n) {
             val x = (i + r.nextFloat()) * CW / n
-            val ay = env.h * (0.34f + r.nextFloat() * 0.1f)
-            peak(ch, x, ay, env.h * 0.6f, 180f + r.nextFloat() * 160f,
-                hex(0xFF8EA2AD), hex(0xFF7D929E), r.nextFloat() < 0.5f, false, r)
+            val low = biome == Biome.FARMLAND
+            val ay = env.h * (if (low) 0.42f + r.nextFloat() * 0.06f else 0.34f + r.nextFloat() * 0.1f)
+            if (biome == Biome.MESA && r.nextFloat() < 0.6f) {
+                mesa(ch, x, ay + env.h * 0.04f, env.h * 0.6f, 160f + r.nextFloat() * 140f, light, shade, r, strata = false)
+            } else {
+                peak(ch, x, ay, env.h * 0.6f, 180f + r.nextFloat() * 160f, light, shade,
+                    biome != Biome.MESA && r.nextFloat() < 0.5f, false, r)
+            }
         }
     }
 
-    private fun genMid(ch: Chunk, r: Random, env: Env) {
-        val style = r.nextFloat()
+    private fun genMid(ch: Chunk, r: Random, env: Env, biome: Biome) {
         val base = env.h * 0.62f
-        if (style < 0.22f) {
-            // Rolling green-grey hills
-            val p = Path()
-            p.moveTo(-60f, base)
-            var x = -60f
-            p.lineTo(x, env.h * 0.52f)
-            while (x < CW + 60f) {
-                val nx = x + 160f + r.nextFloat() * 120f
-                val top = env.h * (0.44f + r.nextFloat() * 0.07f)
-                p.quadTo((x + nx) / 2f, top, nx, env.h * (0.5f + r.nextFloat() * 0.04f))
-                x = nx
+        when (biome) {
+            Biome.FARMLAND -> {
+                rollingHills(ch, r, env, hex(0xFF6D8670), hex(0xFF7C9469))
+                if (r.nextFloat() < 0.4f) peak(ch, r.nextFloat() * CW, env.h * (0.36f + r.nextFloat() * 0.05f), base, 300f, hex(0xFF7A8F9A), hex(0xFF697E8A), false, true, r)
             }
-            p.lineTo(x, base)
-            p.close()
-            ch.shapes += Shape(p, hex(0xFF6D8670))
-            return
-        }
-        val alpine = style > 0.8f
-        val n = if (alpine) 2 else 1 + r.nextInt(2)
-        for (i in 0 until n) {
-            val x = (i + 0.2f + r.nextFloat() * 0.6f) * CW / n
-            val ay = env.h * (if (alpine) 0.26f + r.nextFloat() * 0.06f else 0.3f + r.nextFloat() * 0.1f)
-            val hw = 280f + r.nextFloat() * 220f
-            peak(ch, x, ay, base, hw, hex(0xFF6E8492), hex(0xFF5C7180), alpine || r.nextFloat() < 0.35f, true, r)
-            if (!alpine && r.nextFloat() < 0.2f) {
-                val h = base - ay
-                ch.falls += Fall(x - hw * 0.12f, ay + h * 0.38f, base - 4f, 5f + r.nextFloat() * 5f)
+            Biome.MESA -> {
+                val n = 1 + r.nextInt(2)
+                for (i in 0 until n) {
+                    val x = (i + 0.2f + r.nextFloat() * 0.6f) * CW / n
+                    mesa(ch, x, env.h * (0.38f + r.nextFloat() * 0.07f), base, 180f + r.nextFloat() * 170f,
+                        hex(0xFFB86A4E), hex(0xFF9A5440), r, strata = true)
+                }
+                if (r.nextFloat() < 0.5f) {
+                    // Slim butte
+                    mesa(ch, r.nextFloat() * CW, env.h * (0.4f + r.nextFloat() * 0.05f), base, 50f + r.nextFloat() * 30f,
+                        hex(0xFFC27556), hex(0xFFA25C44), r, strata = true)
+                }
+            }
+            Biome.CLIFFS -> cliffs(ch, r, env, base)
+            Biome.AUTUMN -> {
+                val n = 1 + r.nextInt(2)
+                for (i in 0 until n) {
+                    val x = (i + 0.2f + r.nextFloat() * 0.6f) * CW / n
+                    if (r.nextFloat() < 0.5f) dome(ch, x, env.h * (0.36f + r.nextFloat() * 0.06f), base, 260f + r.nextFloat() * 160f, hex(0xFF71848C), hex(0xFF62747D))
+                    else peak(ch, x, env.h * (0.31f + r.nextFloat() * 0.07f), base, 260f + r.nextFloat() * 200f, hex(0xFF6E8492), hex(0xFF5C7180), r.nextFloat() < 0.25f, true, r)
+                }
+            }
+            Biome.ALPINE -> {
+                val style = r.nextFloat()
+                if (style < 0.3f) {
+                    ridge(ch, r, env, base)
+                } else {
+                    val alpine = style > 0.75f
+                    val n = if (alpine) 2 else 1 + r.nextInt(2)
+                    for (i in 0 until n) {
+                        val x = (i + 0.2f + r.nextFloat() * 0.6f) * CW / n
+                        val ay = env.h * (if (alpine) 0.26f + r.nextFloat() * 0.06f else 0.3f + r.nextFloat() * 0.1f)
+                        val hw = 280f + r.nextFloat() * 220f
+                        peak(ch, x, ay, base, hw, hex(0xFF6E8492), hex(0xFF5C7180), alpine || r.nextFloat() < 0.45f, true, r)
+                        if (r.nextFloat() < 0.32f) {
+                            val h = base - ay
+                            ch.falls += Fall(x - hw * 0.12f, ay + h * 0.36f, base - 4f, 5f + r.nextFloat() * 6f)
+                        }
+                    }
+                }
             }
         }
     }
 
-    private fun genForest(ch: Chunk, r: Random, env: Env) {
-        val density = 0.25f + r.nextFloat() * 0.75f
-        var x = r.nextFloat() * 30f
-        while (x < CW) {
-            if (r.nextFloat() < density) {
-                val h = 120f + r.nextFloat() * 150f
-                ch.trees += tree(x, env.h * 0.603f + r.nextFloat() * 8f, h, h * 0.3f, hex(0xFF2A5140), hex(0xFF3A6750), r, false)
-            }
-            x += 24f + r.nextFloat() * 30f
+    private fun rollingHills(ch: Chunk, r: Random, env: Env, color: Int, patch: Int) {
+        val base = env.h * 0.62f
+        val p = Path()
+        p.moveTo(-60f, base)
+        var x = -60f
+        p.lineTo(x, env.h * 0.52f)
+        while (x < CW + 60f) {
+            val nx = x + 160f + r.nextFloat() * 120f
+            val top = env.h * (0.44f + r.nextFloat() * 0.07f)
+            p.quadTo((x + nx) / 2f, top, nx, env.h * (0.5f + r.nextFloat() * 0.04f))
+            x = nx
         }
-        x = r.nextFloat() * 50f
+        p.lineTo(x, base)
+        p.close()
+        ch.shapes += Shape(p, color)
+        // Patchwork fields on the hillside
+        repeat(2 + r.nextInt(3)) {
+            val fx = r.nextFloat() * CW
+            val fy = env.h * (0.53f + r.nextFloat() * 0.06f)
+            val f = Path().apply {
+                moveTo(fx - 60f, fy + 10f); lineTo(fx + 10f, fy - 12f); lineTo(fx + 80f, fy - 4f); lineTo(fx + 10f, fy + 22f); close()
+            }
+            ch.shapes += Shape(f, if (r.nextBoolean()) patch else hex(0xFF8E9A63))
+        }
+    }
+
+    private fun mesa(ch: Chunk, x: Float, top: Float, base: Float, hw: Float, light: Int, shade: Int, r: Random, strata: Boolean) {
+        val tw = hw * (0.55f + r.nextFloat() * 0.2f)
+        val body = Path().apply {
+            moveTo(x - tw, top)
+            lineTo(x + tw, top)
+            lineTo(x + tw + (hw - tw) * 0.3f, top + (base - top) * 0.25f)
+            lineTo(x + hw, base)
+            lineTo(x - hw, base)
+            lineTo(x - tw - (hw - tw) * 0.4f, top + (base - top) * 0.3f)
+            close()
+        }
+        ch.shapes += Shape(body, light)
+        val sh = Path().apply {
+            moveTo(x + tw * 0.45f, top); lineTo(x + tw, top)
+            lineTo(x + tw + (hw - tw) * 0.3f, top + (base - top) * 0.25f)
+            lineTo(x + hw, base); lineTo(x + tw * 0.3f, base); close()
+        }
+        ch.shapes += Shape(sh, shade)
+        if (strata) {
+            for (k in 1..3) {
+                val y = top + (base - top) * (0.12f + k * 0.13f)
+                val band = Path().apply {
+                    moveTo(x - hw * 0.98f, y); lineTo(x + hw * 0.98f, y); lineTo(x + hw * 0.98f, y + 7f); lineTo(x - hw * 0.98f, y + 7f); close()
+                }
+                ch.shapes += Shape(band, lerpColor(light, hex(0xFFFFE0C8), 0.25f), body)
+            }
+        }
+    }
+
+    private fun dome(ch: Chunk, x: Float, top: Float, base: Float, hw: Float, light: Int, shade: Int) {
+        val body = Path().apply {
+            moveTo(x - hw, base)
+            cubicTo(x - hw * 0.7f, top - 10f, x + hw * 0.7f, top - 10f, x + hw, base)
+            close()
+        }
+        ch.shapes += Shape(body, light)
+        val sh = Path().apply {
+            moveTo(x + hw * 0.1f, top + 12f)
+            cubicTo(x + hw * 0.55f, top, x + hw * 0.8f, top + (base - top) * 0.4f, x + hw, base)
+            lineTo(x + hw * 0.25f, base)
+            close()
+        }
+        ch.shapes += Shape(sh, shade, body)
+    }
+
+    private fun ridge(ch: Chunk, r: Random, env: Env, base: Float) {
+        // Jagged multi-peak ridge with a snowy crest
+        val p = Path()
+        p.moveTo(-40f, base)
+        var x = -40f
+        val tops = ArrayList<Pair<Float, Float>>()
+        while (x < CW + 40f) {
+            val y = env.h * (0.31f + r.nextFloat() * 0.1f)
+            tops += x to y
+            p.lineTo(x, y)
+            x += 70f + r.nextFloat() * 90f
+            p.lineTo(x, env.h * (0.4f + r.nextFloat() * 0.06f))
+            x += 50f + r.nextFloat() * 60f
+        }
+        p.lineTo(x, base)
+        p.close()
+        ch.shapes += Shape(p, hex(0xFF677D8B))
+        for ((tx, ty) in tops) {
+            if (r.nextFloat() < 0.6f) {
+                val cap = Path().apply { moveTo(tx, ty); lineTo(tx + 26f, ty + 34f); lineTo(tx + 6f, ty + 26f); lineTo(tx - 12f, ty + 38f); lineTo(tx - 22f, ty + 28f); close() }
+                ch.shapes += Shape(cap, hex(0xFFE6ECEE))
+            }
+        }
+        if (r.nextFloat() < 0.35f) ch.falls += Fall(tops[tops.size / 2].first + 20f, env.h * 0.43f, base - 4f, 6f + r.nextFloat() * 5f)
+    }
+
+    private fun cliffs(ch: Chunk, r: Random, env: Env, base: Float) {
+        val p = Path()
+        p.moveTo(-20f, base)
+        var x = -20f
+        var y = env.h * (0.34f + r.nextFloat() * 0.04f)
+        p.lineTo(x, y)
+        while (x < CW + 20f) {
+            x += 30f + r.nextFloat() * 50f
+            y = (y + (r.nextFloat() - 0.5f) * 40f).coerceIn(env.h * 0.31f, env.h * 0.4f)
+            p.lineTo(x, y)
+        }
+        p.lineTo(x, base)
+        p.close()
+        ch.shapes += Shape(p, hex(0xFF6C7E86))
+        // Rock faces and cracks
+        repeat(6) {
+            val cx = r.nextFloat() * CW
+            val face = Path().apply {
+                moveTo(cx, env.h * 0.38f); lineTo(cx + 40f + r.nextFloat() * 50f, env.h * 0.42f)
+                lineTo(cx + 20f, base); lineTo(cx - 30f, base); close()
+            }
+            ch.shapes += Shape(face, if (r.nextBoolean()) hex(0xFF5E7079) else hex(0xFF7A8C93), p)
+        }
+        // Greenery on the ledge
+        val ledge = Path().apply {
+            moveTo(-20f, env.h * 0.5f)
+            var lx = -20f
+            while (lx < CW + 20f) { lx += 40f; lineTo(lx, env.h * (0.49f + r.nextFloat() * 0.02f)) }
+            lineTo(lx, env.h * 0.53f); lineTo(-20f, env.h * 0.53f); close()
+        }
+        ch.shapes += Shape(ledge, hex(0xFF4E6E4A), p)
+        // One or two big falls
+        repeat(1 + r.nextInt(2)) {
+            ch.falls += Fall(60f + r.nextFloat() * (CW - 120f), env.h * 0.36f, base - 4f, 16f + r.nextFloat() * 14f)
+        }
+    }
+
+    private fun genForest(ch: Chunk, r: Random, env: Env, biome: Biome) {
+        val density = when (biome) {
+            Biome.MESA -> 0.12f + r.nextFloat() * 0.15f
+            Biome.FARMLAND -> 0.2f + r.nextFloat() * 0.35f
+            else -> 0.3f + r.nextFloat() * 0.7f
+        }
+        val autumn = intArrayOf(hex(0xFFC8692C), hex(0xFFE0A03A), hex(0xFFB5442E), hex(0xFFD8B640), hex(0xFF8E7A2E))
+        if (biome != Biome.MESA) {
+            var x = r.nextFloat() * 30f
+            while (x < CW) {
+                if (r.nextFloat() < density) {
+                    val h = 120f + r.nextFloat() * 150f
+                    if (biome == Biome.AUTUMN && r.nextFloat() < 0.6f) {
+                        val col = autumn[r.nextInt(autumn.size)]
+                        ch.trees += tree(x, env.h * 0.603f + r.nextFloat() * 8f, h * 0.7f, h * 0.5f, lerpColor(col, hex(0xFF000000), 0.18f), col, r, true)
+                    } else {
+                        ch.trees += tree(x, env.h * 0.603f + r.nextFloat() * 8f, h, h * 0.3f, hex(0xFF2A5140), hex(0xFF3A6750), r, false)
+                    }
+                }
+                x += 24f + r.nextFloat() * 30f
+            }
+        }
+        var x = r.nextFloat() * 50f
         while (x < CW) {
             if (r.nextFloat() < density) {
-                val round = r.nextFloat() < 0.12f
-                val h = if (round) 140f + r.nextFloat() * 80f else 200f + r.nextFloat() * 220f
-                ch.trees += tree(x, env.h * 0.622f + r.nextFloat() * 10f, h, if (round) h * 0.62f else h * 0.25f,
-                    hex(0xFF163828), hex(0xFF2C5A3C), r, round)
+                val base = env.h * 0.622f + r.nextFloat() * 10f
+                when (biome) {
+                    Biome.MESA -> {
+                        val h = 60f + r.nextFloat() * 50f
+                        ch.trees += tree(x, base, h, h * 0.9f, hex(0xFF4E5A2E), hex(0xFF6B7740), r, true)
+                    }
+                    Biome.FARMLAND -> {
+                        if (r.nextFloat() < 0.5f) {
+                            val h = 220f + r.nextFloat() * 120f
+                            ch.trees += poplar(x, base, h, r)
+                        } else {
+                            val h = 140f + r.nextFloat() * 80f
+                            ch.trees += tree(x, base, h, h * 0.62f, hex(0xFF2E5A2C), hex(0xFF4C7E3A), r, true)
+                        }
+                    }
+                    Biome.AUTUMN -> {
+                        if (r.nextFloat() < 0.65f) {
+                            val col = autumn[r.nextInt(autumn.size)]
+                            val h = 150f + r.nextFloat() * 90f
+                            ch.trees += tree(x, base, h, h * 0.66f, lerpColor(col, hex(0xFF000000), 0.2f), col, r, true)
+                        } else {
+                            val h = 200f + r.nextFloat() * 200f
+                            ch.trees += tree(x, base, h, h * 0.25f, hex(0xFF163828), hex(0xFF2C5A3C), r, false)
+                        }
+                    }
+                    else -> {
+                        val round = r.nextFloat() < 0.12f
+                        val h = if (round) 140f + r.nextFloat() * 80f else 200f + r.nextFloat() * 220f
+                        ch.trees += tree(x, base, h, if (round) h * 0.62f else h * 0.25f, hex(0xFF163828), hex(0xFF2C5A3C), r, round)
+                    }
+                }
             }
             x += 55f + r.nextFloat() * 70f
         }
+    }
+
+    private fun poplar(x: Float, base: Float, h: Float, r: Random): Tree {
+        val t = Tree(x, base, h, h * 0.2f, hex(0xFF2F5A30), hex(0xFF4E8040), r.nextFloat() * 6.28f, 0.9f + r.nextFloat() * 0.6f, false, true)
+        val w = h * 0.12f
+        t.darkPath.moveTo(0f, -h)
+        t.darkPath.cubicTo(w * 1.6f, -h * 0.8f, w * 1.4f, -h * 0.2f, 0f, -h * 0.12f)
+        t.darkPath.cubicTo(-w * 1.4f, -h * 0.2f, -w * 1.6f, -h * 0.8f, 0f, -h)
+        t.darkPath.close()
+        t.lightPath.moveTo(0f, -h)
+        t.lightPath.cubicTo(-w * 1.6f, -h * 0.8f, -w * 1.4f, -h * 0.2f, 0f, -h * 0.12f)
+        t.lightPath.close()
+        return t
     }
 
     private fun tree(x: Float, base: Float, h: Float, w: Float, dark: Int, light: Int, r: Random, round: Boolean): Tree {
@@ -252,7 +481,7 @@ class World(private val seed: Long) {
         close()
     }
 
-    private fun genMeadow(ch: Chunk, r: Random, env: Env, index: Long) {
+    private fun genMeadow(ch: Chunk, r: Random, env: Env, index: Long, biome: Biome) {
         val x0 = index * CW.toDouble()
         val g = Path()
         g.moveTo(-2f, groundTop(x0 - 2.0, env.h))
@@ -265,33 +494,76 @@ class World(private val seed: Long) {
         g.lineTo(-2f, env.lakeTop + 4f)
         g.close()
         ch.ground = g
+        ch.groundColor = when (biome) {
+            Biome.FARMLAND -> hex(0xFF668C36)
+            Biome.MESA -> hex(0xFF9A8A50)
+            Biome.AUTUMN -> hex(0xFF727C33)
+            Biome.CLIFFS -> hex(0xFF4A7530)
+            Biome.ALPINE -> hex(0xFF4F7C2E)
+        }
+        ch.stripColor = lerpColor(ch.groundColor, hex(0xFF1E3A22), 0.5f)
+        val variant = biome.ordinal
 
-        // Four slots per chunk keep buildings apart
         val slots = mutableListOf(0, 1, 2, 3).shuffled(r)
-        fun slotX(i: Int) = (slots[i] + 0.25f + r.nextFloat() * 0.5f) * CW / 4f
+        var used = 0
+        fun slotX() = (slots[(used++).coerceAtMost(3)] + 0.25f + r.nextFloat() * 0.5f) * CW / 4f
         fun gy(px: Float) = groundTop(x0 + px, env.h)
         val band = env.lakeTop - env.h * 0.585f
-        var used = 0
-        val roll = r.nextFloat()
-        when {
-            roll < 0.24f -> { val px = slotX(used++); ch.props += Prop(PropType.WINDMILL, px, gy(px) + 30f + r.nextFloat() * 20f, 0.62f, r.nextInt(100000)) }
-            roll < 0.52f -> { val px = slotX(used++); ch.props += Prop(PropType.CABIN, px, gy(px) + 34f + r.nextFloat() * 18f, 0.8f + r.nextFloat() * 0.2f, r.nextInt(100000)) }
-            roll < 0.62f -> { val px = slotX(used++); ch.props += Prop(PropType.BARN, px, gy(px) + 34f, 0.8f, r.nextInt(100000)) }
+        fun building(odds: FloatArray) {
+            val roll = r.nextFloat()
+            when {
+                roll < odds[0] -> { val px = slotX(); ch.props += Prop(PropType.WINDMILL, px, gy(px) + 30f + r.nextFloat() * 20f, 0.62f, r.nextInt(100000)) }
+                roll < odds[1] -> { val px = slotX(); ch.props += Prop(PropType.CABIN, px, gy(px) + 34f + r.nextFloat() * 18f, 0.8f + r.nextFloat() * 0.2f, r.nextInt(100000)) }
+                roll < odds[2] -> { val px = slotX(); ch.props += Prop(PropType.BARN, px, gy(px) + 34f, 0.8f, r.nextInt(100000)) }
+            }
         }
-        val water = r.nextFloat()
-        if (water < 0.16f) {
-            val px = slotX(used++)
-            ch.props += Prop(PropType.RIVER, px, 0f, 1f, r.nextInt(100000)).also { it.path = riverPath(px, x0, env, r) }
-        } else if (water < 0.36f) {
-            val px = slotX(used++)
-            ch.props += Prop(PropType.POND, px, gy(px) + band * (0.45f + r.nextFloat() * 0.25f), 0.8f + r.nextFloat() * 0.5f, r.nextInt(100000))
+        when (biome) {
+            Biome.FARMLAND -> {
+                if (r.nextFloat() < 0.65f) { val px = r.nextFloat() * CW; ch.props += Prop(PropType.FIELD, px, gy(px) + band * 0.38f, 1f, r.nextInt(100000), r.nextInt(3)) }
+                building(floatArrayOf(0.4f, 0.5f, 0.8f))
+                if (r.nextFloat() < 0.55f) { val px = slotX(); ch.props += Prop(PropType.HAYBALE, px, gy(px) + band * 0.6f, 1f, r.nextInt(100000)) }
+                if (r.nextFloat() < 0.4f) { val px = r.nextFloat() * CW; ch.props += Prop(PropType.FENCE, px, gy(px) + 60f, 1f, r.nextInt(100000)) }
+                if (r.nextFloat() < 0.2f) { val px = slotX(); ch.props += Prop(PropType.POND, px, gy(px) + band * 0.6f, 0.8f + r.nextFloat() * 0.4f, r.nextInt(100000)) }
+            }
+            Biome.MESA -> {
+                repeat(1 + r.nextInt(3)) { val px = r.nextFloat() * CW; ch.props += Prop(PropType.CACTUS, px, gy(px) + band * (0.3f + r.nextFloat() * 0.6f), 0.7f + r.nextFloat() * 0.6f, r.nextInt(100000)) }
+                repeat(1 + r.nextInt(2)) { val px = r.nextFloat() * CW; ch.props += Prop(PropType.ROCK, px, env.lakeTop - 10f - r.nextFloat() * band * 0.6f, 0.6f + r.nextFloat() * 0.6f, r.nextInt(100000), 1) }
+                if (r.nextFloat() < 0.15f) building(floatArrayOf(0f, 1f, 1f))
+            }
+            Biome.AUTUMN -> {
+                building(floatArrayOf(0.12f, 0.5f, 0.6f))
+                if (r.nextFloat() < 0.45f) { val px = slotX(); ch.props += Prop(PropType.OAK, px, gy(px) + 28f + r.nextFloat() * 30f, 0.8f + r.nextFloat() * 0.4f, r.nextInt(100000), variant) }
+                repeat(2) { val px = r.nextFloat() * CW; ch.props += Prop(PropType.LEAVES, px, gy(px) + band * (0.3f + r.nextFloat() * 0.5f), 1f, r.nextInt(100000)) }
+                if (r.nextFloat() < 0.25f) { val px = slotX(); ch.props += Prop(PropType.POND, px, gy(px) + band * 0.55f, 0.8f + r.nextFloat() * 0.5f, r.nextInt(100000)) }
+            }
+            Biome.CLIFFS -> {
+                if (r.nextFloat() < 0.4f) {
+                    val px = slotX()
+                    ch.props += Prop(PropType.RIVER, px, 0f, 1f, r.nextInt(100000)).also { it.path = riverPath(px, x0, env, r) }
+                }
+                building(floatArrayOf(0.15f, 0.4f, 0.45f))
+                if (r.nextFloat() < 0.5f) { val px = r.nextFloat() * CW; ch.props += Prop(PropType.ROCK, px, env.lakeTop - 10f - r.nextFloat() * band * 0.5f, 0.6f + r.nextFloat() * 0.6f, r.nextInt(100000)) }
+            }
+            Biome.ALPINE -> {
+                building(floatArrayOf(0.24f, 0.52f, 0.6f))
+                val water = r.nextFloat()
+                if (water < 0.18f) {
+                    val px = slotX()
+                    ch.props += Prop(PropType.RIVER, px, 0f, 1f, r.nextInt(100000)).also { it.path = riverPath(px, x0, env, r) }
+                } else if (water < 0.4f) {
+                    val px = slotX()
+                    ch.props += Prop(PropType.POND, px, gy(px) + band * (0.45f + r.nextFloat() * 0.25f), 0.8f + r.nextFloat() * 0.5f, r.nextInt(100000))
+                }
+                if (r.nextFloat() < 0.3f) { val px = slotX(); ch.props += Prop(PropType.OAK, px, gy(px) + 28f + r.nextFloat() * 30f, 0.8f + r.nextFloat() * 0.4f, r.nextInt(100000)) }
+                if (r.nextFloat() < 0.28f) { val px = r.nextFloat() * CW; ch.props += Prop(PropType.FENCE, px, gy(px) + 60f, 1f, r.nextInt(100000)) }
+                if (r.nextFloat() < 0.4f) { val px = r.nextFloat() * CW; ch.props += Prop(PropType.ROCK, px, env.lakeTop - 10f - r.nextFloat() * band * 0.5f, 0.6f + r.nextFloat() * 0.5f, r.nextInt(100000)) }
+            }
         }
-        if (r.nextFloat() < 0.3f && used < 4) { val px = slotX(used++); ch.props += Prop(PropType.OAK, px, gy(px) + 28f + r.nextFloat() * 30f, 0.8f + r.nextFloat() * 0.4f, r.nextInt(100000)) }
-        if (r.nextFloat() < 0.28f) { val px = r.nextFloat() * CW; ch.props += Prop(PropType.FENCE, px, gy(px) + 60f, 1f, r.nextInt(100000)) }
-        repeat(2 + r.nextInt(4)) { val px = r.nextFloat() * CW; ch.props += Prop(PropType.BUSH, px, env.lakeTop - 4f - r.nextFloat() * 14f, 0.7f + r.nextFloat() * 0.6f, r.nextInt(100000)) }
-        if (r.nextFloat() < 0.4f) { val px = r.nextFloat() * CW; ch.props += Prop(PropType.ROCK, px, env.lakeTop - 10f - r.nextFloat() * band * 0.5f, 0.6f + r.nextFloat() * 0.5f, r.nextInt(100000)) }
-        if (r.nextFloat() < 0.55f) { val px = r.nextFloat() * CW; ch.props += Prop(PropType.FLOWERS, px, gy(px) + band * 0.5f, 1f, r.nextInt(100000)) }
-        ch.props.sortBy { if (it.type == PropType.RIVER || it.type == PropType.POND) -1f else it.y }
+        repeat(2 + r.nextInt(4)) { val px = r.nextFloat() * CW; ch.props += Prop(PropType.BUSH, px, env.lakeTop - 4f - r.nextFloat() * 14f, 0.7f + r.nextFloat() * 0.6f, r.nextInt(100000), variant) }
+        if (biome != Biome.MESA && biome != Biome.AUTUMN && r.nextFloat() < 0.55f) {
+            val px = r.nextFloat() * CW; ch.props += Prop(PropType.FLOWERS, px, gy(px) + band * 0.5f, 1f, r.nextInt(100000))
+        }
+        ch.props.sortBy { if (it.type == PropType.RIVER || it.type == PropType.POND || it.type == PropType.FIELD) -1f else it.y }
     }
 
     private fun riverPath(cx: Float, x0: Double, env: Env, r: Random): Path {
@@ -358,19 +630,45 @@ class World(private val seed: Long) {
                 }
             }
             for (f in ch.falls) {
-                line.strokeWidth = f.w
-                line.color = lerpColor(hex(0xFFE4EEF2), env.haze, hz)
-                c.drawLine(f.x, f.top, f.x + 6f, f.bottom, line)
-                line.strokeWidth = f.w * 0.4f
-                line.color = lerpColor(hex(0xFFB9D2DE), env.haze, hz)
-                var y = f.top + (env.t * 60f) % 24f
-                while (y < f.bottom - 8f) {
-                    val k = (y - f.top) / (f.bottom - f.top)
-                    c.drawLine(f.x + 6f * k, y, f.x + 6f * k, y + 8f, line)
-                    y += 24f
+                val water = lerpColor(hex(0xFFDCEAF0), env.haze, hz)
+                val deep = lerpColor(hex(0xFFA9C6D4), env.haze, hz)
+                val half = f.w / 2f
+                // Body of the fall, slightly wider at the bottom
+                scratch.reset()
+                scratch.moveTo(f.x - half, f.top)
+                scratch.lineTo(f.x + half, f.top)
+                scratch.lineTo(f.x + half * 1.5f + 4f, f.bottom)
+                scratch.lineTo(f.x - half * 1.5f + 4f, f.bottom)
+                scratch.close()
+                fill.color = deep
+                c.drawPath(scratch, fill)
+                // Flowing streaks
+                line.color = water
+                val streaks = (f.w / 5f).toInt().coerceIn(1, 6)
+                line.strokeWidth = (f.w / (streaks * 2f)).coerceIn(1.5f, 4f)
+                for (k in 0 until streaks) {
+                    val lx = f.x - half + f.w * (k + 0.5f) / streaks
+                    val len = 26f + (k * 13 % 17)
+                    var y = f.top + ((env.t * (90f + k * 9f) + k * 37f) % (len * 2f)) - len * 2f
+                    while (y < f.bottom) {
+                        val y0 = kotlin.math.max(y, f.top)
+                        val y1 = kotlin.math.min(y + len, f.bottom)
+                        if (y1 > y0) {
+                            val k0 = (y0 - f.top) / (f.bottom - f.top)
+                            val k1 = (y1 - f.top) / (f.bottom - f.top)
+                            val sx = (lx - f.x) * 0.5f
+                            c.drawLine(lx + sx * k0 + 4f * k0, y0, lx + sx * k1 + 4f * k1, y1, line)
+                        }
+                        y += len * 2f
+                    }
                 }
-                fill.color = withAlpha(lerpColor(hex(0xFFFFFFFF), env.haze, hz), 120)
-                c.drawOval(f.x - 26f, f.bottom - 10f, f.x + 34f, f.bottom + 6f, fill)
+                // Mist at the foot
+                val mist = lerpColor(hex(0xFFFFFFFF), env.haze, hz)
+                for (k in 0 until 3) {
+                    fill.color = withAlpha(mist, 70 - k * 18)
+                    val rw = f.w * (1.4f + k * 0.8f) + 18f
+                    c.drawOval(f.x - rw + 4f, f.bottom - 12f - k * 4f, f.x + rw + 4f, f.bottom + 6f + k * 2f, fill)
+                }
             }
             c.restore()
         }
@@ -385,7 +683,7 @@ class World(private val seed: Long) {
                 c.save()
                 c.translate(ox + tr.x, tr.base)
                 c.skew(-sway, 0f)
-                if (tr.round) {
+                if (tr.trunk) {
                     fill.color = lerpColor(hex(0xFF3B2A1E), env.haze, hz)
                     c.drawRect(-5f, -tr.h * 0.45f, 5f, 0f, fill)
                 }
@@ -405,10 +703,10 @@ class World(private val seed: Long) {
             c.translate(ox, 0f)
             if (!reflection) {
                 ch.ground?.let {
-                    fill.color = hex(0xFF4F7C2E)
+                    fill.color = ch.groundColor
                     c.drawPath(it, fill)
                 }
-                fill.color = hex(0xFF2F5531)
+                fill.color = ch.stripColor
                 c.drawRect(-2f, env.lakeTop - 12f, CW + 2f, env.lakeTop + 4f, fill)
             }
             for (p in ch.props) {
@@ -447,6 +745,10 @@ class World(private val seed: Long) {
             PropType.LILY -> drawLily(c, p)
             PropType.JETTY -> drawJetty(c, p)
             PropType.ISLAND -> drawIsland(c, p, env)
+            PropType.FIELD -> drawField(c, p)
+            PropType.HAYBALE -> drawHay(c, p)
+            PropType.CACTUS -> drawCactus(c, p, env)
+            PropType.LEAVES -> drawLeaves(c, p, env)
         }
     }
 
@@ -608,11 +910,12 @@ class World(private val seed: Long) {
         c.skew(-sway, 0f)
         fill.color = hex(0xFF3B2A1E)
         c.drawRect(-7f, -80f, 7f, 0f, fill)
-        fill.color = hex(0xFF2F5A2E)
+        val autumn = p.variant == Biome.AUTUMN.ordinal
+        fill.color = if (autumn) hex(0xFFB0552A) else hex(0xFF2F5A2E)
         c.drawCircle(0f, -120f, 58f, fill)
         c.drawCircle(-44f, -96f, 40f, fill)
         c.drawCircle(44f, -98f, 42f, fill)
-        fill.color = hex(0xFF467A3A)
+        fill.color = if (autumn) hex(0xFFDB8E36) else hex(0xFF467A3A)
         c.drawCircle(-14f, -136f, 34f, fill)
         c.drawCircle(-46f, -104f, 22f, fill)
         c.restore()
@@ -671,7 +974,11 @@ class World(private val seed: Long) {
     }
 
     private fun drawBush(c: Canvas, p: Prop) {
-        val cols = intArrayOf(hex(0xFF5E7B24), hex(0xFF4A6620), hex(0xFF36521C), hex(0xFF6D8B2B))
+        val cols = when (p.variant) {
+            Biome.AUTUMN.ordinal -> intArrayOf(hex(0xFFB5602A), hex(0xFF8C6A2A), hex(0xFFC9932F), hex(0xFF6E6A2A))
+            Biome.MESA.ordinal -> intArrayOf(hex(0xFF7A7A44), hex(0xFF8A8A52), hex(0xFF5F6438), hex(0xFF9C9058))
+            else -> intArrayOf(hex(0xFF5E7B24), hex(0xFF4A6620), hex(0xFF36521C), hex(0xFF6D8B2B))
+        }
         val s = p.s
         fill.color = cols[p.seed % 4]
         c.drawCircle(p.x, p.y, 30f * s, fill)
@@ -691,7 +998,7 @@ class World(private val seed: Long) {
         scratch.lineTo(p.x + 62f * s, p.y - 20f * s)
         scratch.lineTo(p.x + 84f * s, p.y)
         scratch.close()
-        fill.color = hex(0xFF2B3134)
+        fill.color = if (p.variant == 1) hex(0xFF8A5A42) else hex(0xFF2B3134)
         c.drawPath(scratch, fill)
         scratch.reset()
         scratch.moveTo(p.x - 56f * s, p.y - 30f * s)
@@ -699,7 +1006,7 @@ class World(private val seed: Long) {
         scratch.lineTo(p.x + 2f * s, p.y - 20f * s)
         scratch.lineTo(p.x - 40f * s, p.y - 12f * s)
         scratch.close()
-        fill.color = hex(0xFF454D51)
+        fill.color = if (p.variant == 1) hex(0xFFA9714F) else hex(0xFF454D51)
         c.drawPath(scratch, fill)
         if (inWater) {
             // Mirror and waterline
@@ -715,6 +1022,74 @@ class World(private val seed: Long) {
             line.strokeWidth = 2.5f
             c.drawLine(p.x - 90f * s, p.y + 2f, p.x + 92f * s, p.y + 2f, line)
         }
+    }
+
+    private fun drawField(c: Canvas, p: Prop) {
+        val cols = when (p.variant) {
+            0 -> intArrayOf(hex(0xFFC9B14A), hex(0xFFB49C3E))   // wheat
+            1 -> intArrayOf(hex(0xFF7FA048), hex(0xFF6A8C3C))   // green crop
+            else -> intArrayOf(hex(0xFFA88CC8), hex(0xFF8E74B2)) // lavender
+        }
+        for (k in 0 until 7) {
+            scratch.reset()
+            val y = p.y + k * 9f
+            scratch.moveTo(p.x - 170f + k * 6f, y)
+            scratch.lineTo(p.x + 170f - k * 4f, y - 6f)
+            scratch.lineTo(p.x + 172f - k * 4f, y + 1f)
+            scratch.lineTo(p.x - 168f + k * 6f, y + 7f)
+            scratch.close()
+            fill.color = cols[k % 2]
+            c.drawPath(scratch, fill)
+        }
+    }
+
+    private fun drawHay(c: Canvas, p: Prop) {
+        for (k in 0 until 3) {
+            val hx = p.x + k * 46f - (p.seed % 3) * 10f
+            val hy = p.y + (k % 2) * 10f
+            fill.color = hex(0xFFC9A24E)
+            c.drawRoundRect(hx - 20f, hy - 30f, hx + 20f, hy, 10f, 10f, fill)
+            fill.color = hex(0xFFE0BC62)
+            c.drawOval(hx - 20f, hy - 30f, hx - 6f, hy, fill)
+            line.color = hex(0xFFA88438)
+            line.strokeWidth = 2f
+            c.drawOval(hx - 17f, hy - 24f, hx - 9f, hy - 6f, line)
+        }
+    }
+
+    private fun drawCactus(c: Canvas, p: Prop, env: Env) {
+        c.save()
+        c.translate(p.x, p.y)
+        c.scale(p.s, p.s)
+        fill.color = hex(0xFF4F7A3E)
+        c.drawRoundRect(-9f, -90f, 9f, 0f, 9f, 9f, fill)
+        c.drawRoundRect(-30f, -60f, -18f, -26f, 6f, 6f, fill)
+        c.drawRect(-30f, -32f, -6f, -22f, fill)
+        c.drawRoundRect(18f, -72f, 30f, -40f, 6f, 6f, fill)
+        c.drawRect(6f, -46f, 30f, -36f, fill)
+        fill.color = hex(0xFF6A9450)
+        c.drawRoundRect(-9f, -90f, -2f, 0f, 4f, 4f, fill)
+        if (p.seed % 3 == 0) {
+            fill.color = hex(0xFFE86A8A)
+            c.drawCircle(0f, -92f, 5f, fill)
+        }
+        c.restore()
+    }
+
+    private fun drawLeaves(c: Canvas, p: Prop, env: Env) {
+        val cols = intArrayOf(hex(0xFFC8692C), hex(0xFFE0A03A), hex(0xFFB5442E), hex(0xFFD8B640))
+        val r = Random(p.seed)
+        repeat(18) {
+            fill.color = cols[r.nextInt(4)]
+            val lx = p.x + r.nextFloat() * 160f - 80f
+            val ly = p.y + r.nextFloat() * 40f - 20f
+            c.drawOval(lx - 4f, ly - 2f, lx + 4f, ly + 2f, fill)
+        }
+        // One leaf drifting down
+        val k = ((env.t * 0.15f + p.seed % 7 / 7f) % 1f)
+        fill.color = cols[p.seed % 4]
+        val dx = p.x + sin(env.t * 2f + p.seed) * 20f
+        c.drawOval(dx - 4f, p.y - 120f + k * 110f - 2f, dx + 4f, p.y - 120f + k * 110f + 2f, fill)
     }
 
     private fun drawFlowers(c: Canvas, p: Prop) {

@@ -187,7 +187,7 @@ object Models {
 
 /** One creature: behaviour plus pose. Positions are in its layer's coordinates. */
 class Animal(val species: Species, seed: Int) {
-    enum class State { IDLE, WALK, GRAZE, LOOK, RUN, SWIM, FLY }
+    enum class State { IDLE, WALK, GRAZE, LOOK, RUN, CHASE, SWIM, FLY }
 
     val model = Models.build(species)
     private val rnd = Random(seed)
@@ -215,10 +215,30 @@ class Animal(val species: Species, seed: Int) {
     val ox = rnd.nextFloat() * 160f - 80f
     val oy = rnd.nextFloat() * 90f - 45f
     var visibleOnScreen = false
+    /** Animal being chased (fox after a rabbit, buck after a fox). */
+    var target: Animal? = null
+    var chasedBy: Animal? = null
 
     val scale: Float get() = species.scale * lerp(0.8f, 1.05f, depthK)
 
-    val catchable: Boolean get() = state != State.RUN && flee <= 0f && scatter <= 0f
+    val catchable: Boolean get() = state != State.RUN && state != State.CHASE && flee <= 0f && scatter <= 0f
+
+    val busy: Boolean get() = state == State.RUN || state == State.CHASE
+
+    fun chase(prey: Animal, seconds: Float) {
+        target = prey
+        state = State.CHASE
+        timer = seconds
+        dir = if (prey.x > x) 1f else -1f
+    }
+
+    /** Run away from [hunter], keeping ahead of it. */
+    fun fleeFrom(hunter: Animal) {
+        chasedBy = hunter
+        state = State.RUN
+        timer = 2.2f
+        dir = if (hunter.x <= x) 1f else -1f
+    }
 
     fun random() = rnd.nextFloat()
 
@@ -246,41 +266,58 @@ class Animal(val species: Species, seed: Int) {
             Species.FOX -> 52f to 330f
             else -> 40f to 380f
         }
+        val chaseSpeed = when (species) {
+            Species.FOX -> 240f    // always a little slower than a fleeing rabbit (290)
+            else -> 300f           // a charging buck is slower than a fleeing fox (330)
+        }
+        if (state == State.CHASE) {
+            val tg = target
+            if (tg != null) dir = if (tg.x > x) 1f else -1f
+        }
         val targetSpeed = when (state) {
             State.WALK -> walkSpeed
             State.RUN -> runSpeed
+            State.CHASE -> chaseSpeed
             else -> 0f
         }
         val turning = abs(yaw - (if (dir > 0f) 0f else PI_F)) > 0.15f
-        speed = approach(speed, if (turning) targetSpeed * 0.3f else targetSpeed, if (state == State.RUN) 5f else 2.4f, dt)
+        val fast = busy
+        speed = approach(speed, if (turning) targetSpeed * 0.3f else targetSpeed, if (fast) 5f else 2.4f, dt)
         stride = approach(stride, when (state) {
             State.WALK -> 0.42f
-            State.RUN -> 0.95f
+            State.RUN, State.CHASE -> 0.95f
             else -> 0f
         }, 4f, dt)
         val headTarget = when (state) {
             State.GRAZE -> -1.2f
             State.LOOK -> 0.15f
             State.RUN -> 0.25f
+            State.CHASE -> if (species == Species.FOX) 0.05f else -0.55f   // buck lowers its antlers
             else -> 0f
         }
-        headAngle = approach(headAngle, headTarget, if (state == State.RUN) 8f else 2.2f, dt)
+        headAngle = approach(headAngle, headTarget, if (fast) 8f else 2.2f, dt)
         val gait = when {
-            species == Species.RABBIT -> if (state == State.RUN) 0.05f else 0.09f
-            state == State.RUN -> 0.031f
+            species == Species.RABBIT -> if (fast) 0.05f else 0.09f
+            fast -> 0.031f
             else -> 0.085f
         }
         phase += dt * max(speed, 8f * stride) * gait
         // Turn through the viewer so the 3D body shows
         val yawTarget = if (dir > 0f) 0f else PI_F
-        val turnRate = if (state == State.RUN) 7f else 2.6f
+        val turnRate = if (busy) 7f else 2.6f
         yaw = if (yaw < yawTarget) min(yawTarget, yaw + turnRate * dt) else max(yawTarget, yaw - turnRate * dt)
         x += (dir * speed * dt).toDouble()
 
-        if (state == State.RUN && timer <= 0f) {
+        if (state == State.CHASE && timer <= 0f) {
+            // Gives up, out of breath
+            target = null
+            state = State.LOOK
+            timer = 2.5f + rnd.nextFloat() * 2f
+        } else if (state == State.RUN && timer <= 0f) {
+            chasedBy = null
             state = State.WALK
             timer = 3f
-        } else if (state != State.RUN && timer <= 0f) {
+        } else if (!busy && timer <= 0f) {
             val r = rnd.nextFloat()
             when {
                 r < 0.42f -> {
@@ -344,7 +381,7 @@ class Animal(val species: Species, seed: Int) {
         when (species) {
             Species.BUCK, Species.DOE -> {
                 p[1].angle = headAngle
-                val run = state == State.RUN
+                val run = busy
                 val offs = if (run) floatArrayOf(PI_F, PI_F + 0.3f, 0f, 0.3f) else floatArrayOf(0.2f, PI_F + 0.2f, PI_F, 0f)
                 for (i in 0 until 4) {
                     val ph = phase + offs[i]
@@ -358,10 +395,10 @@ class Animal(val species: Species, seed: Int) {
                 val h = if (stride > 0.05f) (phase / (2f * PI_F)) % 1f else 0f
                 val air = sin(PI_F * h)
                 p[1].angle = if (state == State.GRAZE) -0.25f + sin(t * 9f) * 0.06f else headAngle * 0.3f
-                p[2].angle = if (state == State.RUN) -0.5f else -0.1f + sin(t * 0.7f + ox) * 0.08f
+                p[2].angle = if (busy) -0.5f else -0.1f + sin(t * 0.7f + ox) * 0.08f
                 p[3].angle = air * 0.8f * stride / 0.42f
                 p[4].angle = -air * 0.9f * stride / 0.42f
-                lift = air * (if (state == State.RUN) 34f else 18f) * (stride / 0.42f).coerceAtMost(1.6f)
+                lift = air * (if (busy) 34f else 18f) * (stride / 0.42f).coerceAtMost(1.6f)
             }
             Species.FOX -> {
                 p[1].angle = headAngle * 0.6f
@@ -382,7 +419,7 @@ class Animal(val species: Species, seed: Int) {
     val bodyLift: Float
         get() = when (species) {
             Species.RABBIT -> lift
-            Species.BUCK, Species.DOE -> if (state == State.RUN) abs(sin(phase)) * 26f * (speed / 380f) else abs(sin(phase)) * 3f * stride
+            Species.BUCK, Species.DOE -> if (busy) abs(sin(phase)) * 26f * (speed / 380f) else abs(sin(phase)) * 3f * stride
             Species.FOX -> abs(sin(phase * 2f)) * 4f * stride
             else -> 0f
         }

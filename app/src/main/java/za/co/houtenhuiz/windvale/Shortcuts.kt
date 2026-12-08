@@ -137,36 +137,42 @@ object ShortcutLauncher {
         if (!canLaunch(context)) return false
         val intent = intentFor(context, s) ?: return false
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        val main = Handler(Looper.getMainLooper())
         val wm = context.getSystemService(WindowManager::class.java)
+        // Android lets an app with "Display over other apps" start activities while it shows
+        // an overlay window. Show a tiny, invisible one, wait until it is on screen, then launch.
         var probe: View? = null
         try {
             val lp = WindowManager.LayoutParams(
-                1, 1,
-                if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else 2002,
+                4, 4,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
                 PixelFormat.TRANSLUCENT
             )
-            probe = View(context)
-            wm?.addView(probe, lp)
+            val v = View(context)
+            v.setBackgroundColor(0x01000000)
+            wm?.addView(v, lp)
+            probe = v
         } catch (_: Exception) {
             probe = null
         }
-        val ok = try {
-            context.startActivity(intent)
-            true
-        } catch (_: Exception) {
-            false
+        val start = Runnable {
+            try {
+                context.startActivity(intent)
+            } catch (_: Exception) {
+            }
         }
+        if (probe != null) main.postDelayed(start, 220L) else start.run()
         val view = probe
         if (view != null) {
-            Handler(Looper.getMainLooper()).postDelayed({
+            main.postDelayed({
                 try {
                     wm?.removeView(view)
                 } catch (_: Exception) {
                 }
-            }, 1500L)
+            }, 2500L)
         }
-        return ok
+        return true
     }
 }
 

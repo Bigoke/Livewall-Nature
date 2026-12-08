@@ -107,6 +107,7 @@ class Scene {
     private var flockTX = 700f
     private var flockTY = 350f
     private var flockTimer = 10f
+    private var behaviourClock = 0f
 
     // Sky things
     private class Cloud(var x: Float, val y: Float, val puffs: FloatArray, val speed: Float) {
@@ -447,6 +448,11 @@ class Scene {
                 spawnRipple(a.x - cos(a.yaw) * 30.0, a.y + 4f, 40f * a.scale, 1.2f, 0.5f, 0f)
             }
         }
+        behaviourClock -= dt
+        if (behaviourClock <= 0f) {
+            behaviourClock = 0.5f
+            hunt()
+        }
         updateBirds(dt)
 
         for (r in ripples) {
@@ -461,6 +467,56 @@ class Scene {
         }
         updatePrecip(dt, windEff)
         updateLightning(dt)
+    }
+
+    /** Foxes hunt rabbits (never catching them) and bucks chase foxes off. */
+    private fun hunt() {
+        val f = World.FACTOR[World.MEADOW].toDouble()
+        fun onScreen(a: Animal): Boolean {
+            val sx = a.x - camEff * f
+            return sx > -50.0 && sx < 1050.0
+        }
+        for (fox in land) {
+            if (fox.species != Species.FOX) continue
+            // Keep the rabbit ahead of the fox
+            if (fox.state == Animal.State.CHASE) {
+                val prey = fox.target
+                if (prey == null || !onScreen(fox)) {
+                    fox.target = null
+                    if (prey == null) fox.timer = 0f
+                } else if (abs(prey.x - fox.x) < 260.0) {
+                    prey.fleeFrom(fox)
+                }
+                continue
+            }
+            if (fox.busy || !onScreen(fox)) continue
+            if (rnd.nextFloat() < 0.12f) {
+                val prey = land.filter { it.species == Species.RABBIT && !it.busy && onScreen(it) && abs(it.x - fox.x) < 650.0 }
+                    .minByOrNull { abs(it.x - fox.x) }
+                if (prey != null) {
+                    fox.chase(prey, 3.5f + rnd.nextFloat() * 2.5f)
+                    if (abs(prey.x - fox.x) < 420.0) prey.fleeFrom(fox)
+                }
+            }
+        }
+        for (buck in land) {
+            if (buck.species != Species.BUCK || buck.busy || !onScreen(buck)) continue
+            val fox = land.filter { it.species == Species.FOX && onScreen(it) && it.state != Animal.State.RUN && abs(it.x - buck.x) < 520.0 }
+                .minByOrNull { abs(it.x - buck.x) } ?: continue
+            val odds = if (fox.state == Animal.State.CHASE) 0.35f else 0.08f
+            if (rnd.nextFloat() < odds) {
+                buck.chase(fox, 2.5f + rnd.nextFloat() * 1.5f)
+                fox.target = null
+                fox.fleeFrom(buck)
+                fox.timer = 3.2f
+            }
+        }
+        // A fox being charged keeps running
+        for (fox in land) {
+            if (fox.species != Species.FOX || fox.state != Animal.State.RUN) continue
+            val b = fox.chasedBy ?: continue
+            if (b.state == Animal.State.CHASE && abs(b.x - fox.x) < 300.0) fox.fleeFrom(b)
+        }
     }
 
     private fun updateBirds(dt: Float) {
@@ -932,6 +988,8 @@ class Scene {
         canvas.save()
         canvas.scale(u, u)
         rebuildShaders()
+        r3d.pixelScale = u
+        r3d.beginFrame()
         env.lightCount = 0
         val c = canvas
 
@@ -942,7 +1000,7 @@ class Scene {
         drawSunMoon(c)
         drawClouds(c)
         drawHotAir(c)
-        for (b in birds) r3d.render(c, b.model, b.yaw, 0.15f, b.species.scale, b.x.toFloat(), b.y, 1f, false, b.bounds)
+        drawBirds(c)
 
         world.drawBackground(c, camEff, env, false)
         drawLandAnimals(c)
@@ -994,7 +1052,7 @@ class Scene {
     private fun drawSunMoon(c: Canvas) {
         sunX = lerp(120f, 880f, sunP)
         sunY = worldH * (0.44f - 0.29f * sunE)
-        val sunVis = clamp01(sunE * 6f + 0.6f) * (1f - grey * 0.75f) * lerp(0.2f, 1f, profile.sunVisibility)
+        val sunVis = clamp01(sunE * 6f + 0.6f) * (1f - grey * 0.75f) * profile.sunVisibility
         if (sunVis > 0.01f) {
             val r = 74f * (1f + sunPulse * 0.12f)
             val glow = lerpColor(hex(0xFFFFF1C8), hex(0xFFFFC48A), warmth)
@@ -1064,6 +1122,46 @@ class Scene {
         c.drawRect(22f, -100f, 48f, 60f, fill)
         c.restore()
         c.restore()
+    }
+
+    /** Birds stay crisp 2D silhouettes: they are small and fast. */
+    private fun drawBirds(c: Canvas) {
+        for (b in birds) {
+            val face = cos(b.yaw)
+            val f = if (abs(face) < 0.25f) (if (face < 0f) -0.25f else 0.25f) else face
+            val sign = if (f < 0f) -1f else 1f
+            val tilt = Math.toDegrees(atan2(b.vy.toDouble(), abs(b.vx).toDouble() + 1.0)).toFloat().coerceIn(-30f, 30f)
+            val x = b.x.toFloat()
+            val size = 1.5f
+            c.save()
+            c.translate(x, b.y)
+            c.rotate(tilt * sign)
+            c.scale(f * size, size)
+            val w = sin(b.phase) * b.amp
+            wing(c, w * 0.85f, 2f, hex(0xFF2B2B31))
+            fill.color = hex(0xFF1B1B1F)
+            c.drawOval(-9f, -3.5f, 8f, 3.5f, fill)
+            c.drawCircle(9f, -1.5f, 3.2f, fill)
+            scratch.reset()
+            scratch.moveTo(11.5f, -2.6f); scratch.lineTo(16f, -1.2f); scratch.lineTo(11.5f, 0f); scratch.close()
+            c.drawPath(scratch, fill)
+            scratch.reset()
+            scratch.moveTo(-8f, -1f); scratch.lineTo(-17f, -4f); scratch.lineTo(-17f, 3f); scratch.close()
+            c.drawPath(scratch, fill)
+            wing(c, w, 0f, hex(0xFF1B1B1F))
+            c.restore()
+            b.bounds.set(x - 30f, b.y - 30f, x + 30f, b.y + 30f)
+        }
+    }
+
+    private fun wing(c: Canvas, w: Float, dx: Float, color: Int) {
+        scratch.reset()
+        scratch.moveTo(3f + dx, -1f)
+        scratch.quadTo(-1f + dx, -12f * w - 3f, -14f + dx, -17f * w - 1f)
+        scratch.quadTo(-6f + dx, -4f * w, -5f + dx, 1.5f)
+        scratch.close()
+        fill.color = color
+        c.drawPath(scratch, fill)
     }
 
     private fun drawLandAnimals(c: Canvas) {
@@ -1173,11 +1271,17 @@ class Scene {
         val col = lerpColor(hex(0xFF5A6470), hex(0xFFD9DFE2), daylight)
         fill.color = withAlpha(col, (fog * 0.22f * 255f).toInt())
         c.drawRect(-10f, -10f, worldW + 10f, worldH + 10f, fill)
+        if (fog < 0.5f) return
         for (i in 0 until 6) {
             val y = worldH * (0.42f + i * 0.06f)
             val x = ((t * (8f + i * 3f) * windDir + i * 260f) % 1600f + 1600f) % 1600f - 400f
-            fill.color = withAlpha(col, (fog * (0.25f + (i % 3) * 0.1f) * 255f).toInt())
-            c.drawRoundRect(x, y, x + 700f, y + 70f, 35f, 35f, fill)
+            // Soft-edged band: stacked layers fading outwards
+            val a = fog * (0.25f + (i % 3) * 0.1f) * 255f / 5f
+            fill.color = withAlpha(col, a.toInt().coerceAtLeast(1))
+            for (k in 0 until 5) {
+                val g = k * 14f
+                c.drawRoundRect(x - g * 2f, y - g, x + 700f + g * 2f, y + 70f + g, 35f + g, 35f + g, fill)
+            }
         }
     }
 
