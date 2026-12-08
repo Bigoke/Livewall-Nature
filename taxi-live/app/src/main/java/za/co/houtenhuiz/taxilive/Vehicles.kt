@@ -30,8 +30,8 @@ class Rider(var x: Float, var wy: Double, var vx: Float, var vy: Float, val helm
 }
 
 class Vehicle(val type: VType, var lane: Int, var x: Float, var wy: Double, var v: Float, val color: Int, val seed: Int) {
-    val w = type.w
-    val l = type.l
+    var w = type.w
+    var l = type.l
     var cruise = v
     var heading = if (v < 0f) 0f else PI.toFloat()
     var targetX = x

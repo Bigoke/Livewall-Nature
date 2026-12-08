@@ -483,6 +483,12 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
 
     private fun taxiCard(): View {
         val card = card()
+        card.addView(label("Your cab", 15f, TEXT))
+        card.addView(chips(listOf(
+            "yellow" to "Yellow cab", "minibus" to "Minibus taxi", "tuktuk" to "Tuk tuk",
+            "rickshaw" to "Rickshaw", "london" to "Black cab"
+        ), Prefs.CAB, "yellow"), lp(match, wrap, dp(10f)))
+        card.addView(divider())
         card.addView(label("Driving style", 15f, TEXT))
         card.addView(label("How fast and how wild the cab weaves through traffic. It never crashes on its own.", 12.5f, SUB), lp(match, wrap, dp(2f)))
         card.addView(chips(listOf("cruise" to "Cruise", "fast" to "Fast", "crazy" to "Crazy", "insane" to "Insane"), Prefs.TAXI_SPEED, "crazy"), lp(match, wrap, dp(10f)))
@@ -507,6 +513,7 @@ class SettingsActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeL
         card.addView(switchRow("Trucks", "Spill their cargo when hit", prefs.getBoolean(Prefs.TRUCKS, true)) { prefs.edit().putBoolean(Prefs.TRUCKS, it).apply() }.first)
         card.addView(switchRow("Motorbikes", null, prefs.getBoolean(Prefs.MOTORBIKES, true)) { prefs.edit().putBoolean(Prefs.MOTORBIKES, it).apply() }.first)
         card.addView(switchRow("Bicycles", null, prefs.getBoolean(Prefs.BICYCLES, true)) { prefs.edit().putBoolean(Prefs.BICYCLES, it).apply() }.first)
+        card.addView(switchRow("Pedestrians", "People cross at the zebra crossings. Tap one and the cab goes for them.", prefs.getBoolean(Prefs.PEDESTRIANS, true)) { prefs.edit().putBoolean(Prefs.PEDESTRIANS, it).apply() }.first)
         return card
     }
 

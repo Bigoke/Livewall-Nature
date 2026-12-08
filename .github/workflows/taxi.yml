@@ -53,7 +53,7 @@ jobs:
       - name: Name APK
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/release/app-release.apk out/TaxiLive-v1.1.0-build${{ github.run_number }}.apk
+          cp app/build/outputs/apk/release/app-release.apk out/TaxiLive-v1.2.0-build${{ github.run_number }}.apk
 
       - uses: actions/upload-artifact@v4
         with:

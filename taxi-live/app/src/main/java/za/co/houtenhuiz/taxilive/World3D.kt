@@ -429,26 +429,45 @@ object Models3D {
     }
 }
 
-/** Draws simple box buildings with window grids straight from projected corners. */
+/** Draws simple box buildings with window grids, shop fronts and signs straight from projected corners. */
 class BuildingPainter {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.BOLD)
+    }
     private val path = Path()
     private val p = FloatArray(24)
     private val q = FloatArray(12)
+    private val mtx = Matrix()
+    private val src = FloatArray(8)
+    private val dst = FloatArray(8)
+
+    // Signs drawn this frame, kept so they can glow again after the night shade goes on
+    private val signQuad = FloatArray(8 * 80)
+    private val signSize = FloatArray(2 * 80)
+    private val signDef = arrayOfNulls<SignDef>(80)
+    private var signCount = 0
+
+    /** 0..1: how lit windows and shop fronts are (night time). */
+    var lit = 0f
+
+    fun beginFrame() {
+        signCount = 0
+    }
 
     /**
-     * Box from (x0..x1, z0..z1), height h. [roadSide] is the x of the face that looks at the street.
+     * Box from (x0..x1, z0..z1), height h. [roadFace] is the face index (1 = +x, 3 = -x) that looks at the street.
      * Lit windows are appended to [litOut] as quads (8 floats each) for drawing after the night overlay.
      */
     fun draw(c: Canvas, proj: Projector, x0: Double, x1: Double, z0: Double, z1: Double, h: Double,
-             wall: Int, roof: Int, seed: Int, litOut: FloatArray?, litCount: IntArray?) {
+             wall: Int, roof: Int, seed: Int, litOut: FloatArray?, litCount: IntArray?, sign: SignDef?, roadFace: Int) {
         val xs = doubleArrayOf(x0, x1, x1, x0)
         val zs = doubleArrayOf(z0, z0, z1, z1)
         for (i in 0 until 4) {
             if (!proj.project(xs[i], 0.0, zs[i], p, i * 3)) return
             if (!proj.project(xs[i], h, zs[i], p, 12 + i * 3)) return
         }
-        // Side faces: draw those facing the camera (back faces are hidden by the roof/front)
         val faces = arrayOf(intArrayOf(0, 1), intArrayOf(1, 2), intArrayOf(2, 3), intArrayOf(3, 0))
         val shades = floatArrayOf(0.78f, 0.62f, 0.9f, 0.7f)
         for ((fi, fc) in faces.withIndex()) {
@@ -465,14 +484,19 @@ class BuildingPainter {
             path.moveTo(ax, ay); path.lineTo(bx, by); path.lineTo(tx, ty); path.lineTo(p[12 + a * 3], p[12 + a * 3 + 1]); path.close()
             fill.color = scale(wall, shades[fi])
             c.drawPath(path, fill)
-            windows(c, proj, xs[a], zs[a], xs[b], zs[b], h, seed + fi, scale(wall, shades[fi] * 0.55f), litOut, litCount)
+            val shop = sign != null && fi == roadFace
+            windows(c, proj, xs[a], zs[a], xs[b], zs[b], h, seed + fi, scale(wall, shades[fi] * 0.55f), litOut, litCount, if (shop) 150.0 else 24.0)
+            if (shop) shopFront(c, proj, xs[a], zs[a], xs[b], zs[b], sign!!, litOut, litCount)
         }
         path.reset()
         path.moveTo(p[12], p[13]); path.lineTo(p[15], p[16]); path.lineTo(p[18], p[19]); path.lineTo(p[21], p[22]); path.close()
         fill.color = roof
         c.drawPath(path, fill)
-        // Roof detail: an AC box or water tank
-        if (seed % 3 == 0) {
+        if (sign != null) billboard(c, proj, x0, x1, z1, h, roadFace, sign)
+        if (sign?.helipad == true) {
+            helipad(c, x0, x1, z0, z1)
+        } else if (seed % 3 == 0) {
+            // Roof detail: an AC box or water tank
             val cxw = (x0 + x1) / 2.0; val czw = (z0 + z1) / 2.0
             if (proj.project(cxw - 20, h + 26, czw - 20, q, 0) && proj.project(cxw + 20, h + 26, czw - 20, q, 3) &&
                 proj.project(cxw + 20, h + 26, czw + 20, q, 6) && proj.project(cxw - 20, h + 26, czw + 20, q, 9)) {
@@ -484,31 +508,159 @@ class BuildingPainter {
         }
     }
 
+    private fun helipad(c: Canvas, x0: Double, x1: Double, z0: Double, z1: Double) {
+        val w = (x1 - x0).toFloat(); val l = (z1 - z0).toFloat()
+        src[0] = 0f; src[1] = 0f; src[2] = w; src[3] = 0f; src[4] = w; src[5] = l; src[6] = 0f; src[7] = l
+        dst[0] = p[12]; dst[1] = p[13]; dst[2] = p[15]; dst[3] = p[16]; dst[4] = p[18]; dst[5] = p[19]; dst[6] = p[21]; dst[7] = p[22]
+        if (!mtx.setPolyToPoly(src, 0, dst, 0, 4)) return
+        val cx = if (x0 < 0) w - 160f else 160f
+        val cz = l / 2f
+        val r = min(110f, l * 0.42f)
+        c.save()
+        c.concat(mtx)
+        fill.color = hex(0xFF4A5058)
+        c.drawCircle(cx, cz, r, fill)
+        fill.color = hex(0xFFF2F2F2)
+        c.drawCircle(cx, cz, r * 0.86f, fill)
+        fill.color = hex(0xFF4A5058)
+        c.drawCircle(cx, cz, r * 0.78f, fill)
+        fill.color = hex(0xFFF2F2F2)
+        c.drawRect(cx - r * 0.38f, cz - r * 0.45f, cx - r * 0.22f, cz + r * 0.45f, fill)
+        c.drawRect(cx + r * 0.22f, cz - r * 0.45f, cx + r * 0.38f, cz + r * 0.45f, fill)
+        c.drawRect(cx - r * 0.22f, cz - r * 0.08f, cx + r * 0.22f, cz + r * 0.08f, fill)
+        c.restore()
+    }
+
+    /** Upright board on the roof edge nearest the camera, readable from the street at any tilt. */
+    private fun billboard(c: Canvas, proj: Projector, x0: Double, x1: Double, z1: Double, h: Double, roadFace: Int, sign: SignDef) {
+        val w = 230.0
+        val bh = 78.0
+        val gap = 22.0
+        val left = if (roadFace == 1) x1 - 18.0 - w else x0 + 18.0
+        val right = left + w
+        val z = z1 - 14.0
+        val yb = h + gap
+        val yt = yb + bh
+        // Posts
+        for (px in doubleArrayOf(left + w * 0.2, right - w * 0.2)) {
+            if (proj.project(px, h, z, q, 0) && proj.project(px, yb + 4.0, z, q, 3)) {
+                fill.color = hex(0xFF3A3D42)
+                val k = (proj.f / q[2]).toFloat() * 3f
+                path.reset()
+                path.moveTo(q[0] - k, q[1]); path.lineTo(q[0] + k, q[1]); path.lineTo(q[3] + k, q[4]); path.lineTo(q[3] - k, q[4]); path.close()
+                c.drawPath(path, fill)
+            }
+        }
+        if (!proj.project(left, yt, z, q, 0) || !proj.project(right, yt, z, q, 3) ||
+            !proj.project(right, yb, z, q, 6) || !proj.project(left, yb, z, q, 9)) return
+        dst[0] = q[0]; dst[1] = q[1]; dst[2] = q[3]; dst[3] = q[4]; dst[4] = q[6]; dst[5] = q[7]; dst[6] = q[9]; dst[7] = q[10]
+        drawSign(c, dst, w.toFloat(), bh.toFloat(), sign, 255)
+        if (signCount < signDef.size) {
+            System.arraycopy(dst, 0, signQuad, signCount * 8, 8)
+            signSize[signCount * 2] = w.toFloat()
+            signSize[signCount * 2 + 1] = bh.toFloat()
+            signDef[signCount] = sign
+            signCount++
+        }
+    }
+
+    /** Glass shop window along the ground floor and a sign board above it. Text reads left to right from the street. */
+    private fun shopFront(c: Canvas, proj: Projector, ax: Double, az: Double, bx: Double, bz: Double,
+                          sign: SignDef, litOut: FloatArray?, litCount: IntArray?) {
+        val len = kotlin.math.hypot(bx - ax, bz - az)
+        // Seen from the street, the b end of the face is on the left
+        fun at(u: Double, y: Double, o: Int): Boolean = proj.project(bx + (ax - bx) * u, y, bz + (az - bz) * u, q, o)
+        val m = 0.08
+        if (at(m, 8.0, 0) && at(1 - m, 8.0, 3) && at(1 - m, 58.0, 6) && at(m, 58.0, 9)) {
+            path.reset()
+            path.moveTo(q[0], q[1]); path.lineTo(q[3], q[4]); path.lineTo(q[6], q[7]); path.lineTo(q[9], q[10]); path.close()
+            fill.color = lerpColor(hex(0xFF34414C), hex(0xFFFFE6A8), min(1f, lit) * 0.8f)
+            c.drawPath(path, fill)
+        }
+        val signLen = min(len * 0.84, 420.0)
+        val u0 = (1.0 - signLen / len) / 2.0
+        val u1 = 1.0 - u0
+        val y0 = 70.0
+        val y1 = 124.0
+        // Corners: top-left, top-right, bottom-right, bottom-left as seen from the road
+        if (!at(u0, y1, 0) || !at(u1, y1, 3) || !at(u1, y0, 6) || !at(u0, y0, 9)) return
+        val w = signLen.toFloat()
+        val hh = (y1 - y0).toFloat()
+        dst[0] = q[0]; dst[1] = q[1]; dst[2] = q[3]; dst[3] = q[4]; dst[4] = q[6]; dst[5] = q[7]; dst[6] = q[9]; dst[7] = q[10]
+        drawSign(c, dst, w, hh, sign, 255)
+        if (signCount < signDef.size) {
+            System.arraycopy(dst, 0, signQuad, signCount * 8, 8)
+            signSize[signCount * 2] = w
+            signSize[signCount * 2 + 1] = hh
+            signDef[signCount] = sign
+            signCount++
+        }
+    }
+
+    private fun drawSign(c: Canvas, quad: FloatArray, w: Float, h: Float, sign: SignDef, alpha: Int) {
+        src[0] = 0f; src[1] = 0f; src[2] = w; src[3] = 0f; src[4] = w; src[5] = h; src[6] = 0f; src[7] = h
+        if (!mtx.setPolyToPoly(src, 0, quad, 0, 4)) return
+        c.save()
+        c.concat(mtx)
+        fill.color = withAlpha(hex(0xFF2A2A2A), alpha)
+        c.drawRect(-3f, -3f, w + 3f, h + 3f, fill)
+        fill.color = withAlpha(sign.bg, alpha)
+        c.drawRect(0f, 0f, w, h, fill)
+        var left = 0f
+        if (sign.helipad) {
+            // Red cross before the word
+            val s = h * 0.62f
+            val cx = h * 0.6f
+            val cy = h / 2f
+            fill.color = withAlpha(hex(0xFFC62828), alpha)
+            c.drawRect(cx - s * 0.17f, cy - s / 2f, cx + s * 0.17f, cy + s / 2f, fill)
+            c.drawRect(cx - s / 2f, cy - s * 0.17f, cx + s / 2f, cy + s * 0.17f, fill)
+            left = h * 1.1f
+        }
+        var size = h * 0.66f
+        text.textSize = size
+        val avail = (w - left) * 0.88f
+        val tw = text.measureText(sign.text)
+        if (tw > avail) {
+            size *= avail / tw
+            text.textSize = size
+        }
+        text.color = withAlpha(sign.fg, alpha)
+        c.drawText(sign.text, left + (w - left) / 2f, h / 2f + size * 0.36f, text)
+        c.restore()
+    }
+
+    /** Redraws this frame's signs on top of the night shade so they look lit. */
+    fun drawSignsLit(c: Canvas, strength: Float) {
+        val a = (strength * 235f).toInt().coerceIn(0, 235)
+        if (a < 8) return
+        val quad = FloatArray(8)
+        for (i in 0 until signCount) {
+            System.arraycopy(signQuad, i * 8, quad, 0, 8)
+            drawSign(c, quad, signSize[i * 2], signSize[i * 2 + 1], signDef[i]!!, a)
+        }
+    }
+
     private fun windows(c: Canvas, proj: Projector, ax: Double, az: Double, bx: Double, bz: Double, h: Double,
-                        seed: Int, color: Int, litOut: FloatArray?, litCount: IntArray?) {
+                        seed: Int, color: Int, litOut: FloatArray?, litCount: IntArray?, startY: Double) {
         val len = kotlin.math.hypot(bx - ax, bz - az)
         val cols = (len / 46.0).toInt()
-        val rows = ((h - 30.0) / 52.0).toInt()
+        val rows = ((h - startY - 6.0) / 52.0).toInt()
         if (cols < 1 || rows < 1) return
         var r = seed
         for (i in 0 until cols) for (j in 0 until rows) {
             val u0 = (i + 0.25) / cols; val u1 = (i + 0.75) / cols
-            val y0 = 24.0 + j * 52.0; val y1 = y0 + 30.0
+            val y0 = startY + j * 52.0; val y1 = y0 + 30.0
             val x0 = ax + (bx - ax) * u0; val z0 = az + (bz - az) * u0
             val x1 = ax + (bx - ax) * u1; val z1 = az + (bz - az) * u1
             if (!proj.project(x0, y0, z0, q, 0) || !proj.project(x1, y0, z1, q, 3) ||
                 !proj.project(x1, y1, z1, q, 6) || !proj.project(x0, y1, z0, q, 9)) continue
             path.reset()
             path.moveTo(q[0], q[1]); path.lineTo(q[3], q[4]); path.lineTo(q[6], q[7]); path.lineTo(q[9], q[10]); path.close()
-            fill.color = color
-            c.drawPath(path, fill)
             r = r * 1103515245 + 12345
-            if (litOut != null && litCount != null && ((r ushr 16) and 3) != 0 && litCount[0] < litOut.size / 8) {
-                val o = litCount[0] * 8
-                litOut[o] = q[0]; litOut[o + 1] = q[1]; litOut[o + 2] = q[3]; litOut[o + 3] = q[4]
-                litOut[o + 4] = q[6]; litOut[o + 5] = q[7]; litOut[o + 6] = q[9]; litOut[o + 7] = q[10]
-                litCount[0]++
-            }
+            val on = ((r ushr 16) and 3) != 0
+            fill.color = if (on && lit > 0.02f) lerpColor(color, hex(0xFFFFD27A), min(1f, lit) * 0.85f) else color
+            c.drawPath(path, fill)
         }
     }
 

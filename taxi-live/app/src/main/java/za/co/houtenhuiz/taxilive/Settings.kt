@@ -6,6 +6,8 @@ object Prefs {
     const val FILE = "taxilive_prefs"
 
     const val TAXI_SPEED = "taxi_speed"
+    const val CAB = "cab_type"
+    const val PEDESTRIANS = "pedestrians"
     const val TRAFFIC = "traffic"
     const val CARS_ONLY = "cars_only"
     const val MINIBUSES = "minibuses"
@@ -51,7 +53,7 @@ object Prefs {
     const val WX_PLACE = "wx_place"
 
     val SETTING_KEYS = listOf(
-        TAXI_SPEED, TRAFFIC, MINIBUSES, TRUCKS, MOTORBIKES, BICYCLES, GORE, BUBBLES, SHAKE,
+        TAXI_SPEED, CAB, PEDESTRIANS, TRAFFIC, MINIBUSES, TRUCKS, MOTORBIKES, BICYCLES, GORE, BUBBLES, SHAKE,
         WEATHER_MODE, TIME_MODE, PARALLAX, TILT, FPS, BATTERY_SAVER, HAPTICS, THUNDER,
         CLOCK_STYLE, CALENDAR_STYLE, CLOCK_THEME, CLOCK_POSITION, CLOCK_24H, CLOCK_ON_LOCK, UI_THEME
     )
@@ -59,6 +61,8 @@ object Prefs {
 
 data class SceneSettings(
     val taxiSpeed: String = "crazy",     // cruise, fast, crazy, insane
+    val cab: String = "yellow",          // yellow, minibus, tuktuk, rickshaw, london
+    val pedestrians: Boolean = true,
     val traffic: String = "normal",      // light, normal, heavy, gridlock
     val minibuses: Boolean = true,
     val trucks: Boolean = true,
@@ -88,6 +92,8 @@ fun SharedPreferences.sceneSettings(): SceneSettings {
     fun str(k: String, def: String) = getString(k, def) ?: def
     return SceneSettings(
         taxiSpeed = str(Prefs.TAXI_SPEED, d.taxiSpeed),
+        cab = str(Prefs.CAB, d.cab),
+        pedestrians = getBoolean(Prefs.PEDESTRIANS, d.pedestrians),
         traffic = str(Prefs.TRAFFIC, d.traffic),
         minibuses = getBoolean(Prefs.MINIBUSES, d.minibuses),
         trucks = getBoolean(Prefs.TRUCKS, d.trucks),
