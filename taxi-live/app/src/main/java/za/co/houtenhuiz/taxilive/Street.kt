@@ -158,22 +158,48 @@ object Street {
         val black = hex(0xFF15171A)
         val l = 236f
         val w = 114f
-        for (z in floatArrayOf(-l * 0.32f, l * 0.32f)) for (side in floatArrayOf(-1f, 1f)) {
-            val x0 = side * (w / 2f - 6f)
-            b.tube(x0, 18f, z, x0 + side * 12f, 18f, z, 18f, 18f, tyre, 8)
+        val hw = w / 2f
+        val hl = l / 2f
+        for (z in floatArrayOf(-l * 0.32f, l * 0.33f)) for (side in floatArrayOf(-1f, 1f)) {
+            val x0 = side * (hw - 18f)
+            b.tube(x0, 18f, z, x0 + side * 12f, 18f, z, 18f, 18f, tyre, 10)
+            b.tube(x0 + side * 11f, 18f, z, x0 + side * 12.5f, 18f, z, 10f, 10f, hex(0xFFC0C6CC), 8)
         }
-        b.box(0f, 30f, 0f, w, 34f, l, hex(0xFF0D0E10), black)
-        b.frustum(0f, 46f, -l * 0.33f, w - 6f, l * 0.3f, 54f, w - 16f, l * 0.24f, 6f, black, black)
-        // Tall passenger cabin with a rounded look
-        b.frustum(0f, 46f, l * 0.08f, w - 6f, l * 0.6f, 98f, w - 20f, l * 0.5f, l * 0.02f, glass, black)
-        b.frustum(0f, 98f, l * 0.08f, w - 20f, l * 0.5f, 104f, w - 34f, l * 0.42f, 0f, black, black)
+        fun st(z: Float, y0: Float, y1: Float, wb: Float, wt: Float) = ModelBuilder.Station(z, y0, y1, wb, wt)
+        // Rounded bonnet and body
+        b.loft(listOf(
+            st(-hl, 18f, 40f, hw - 16f, hw - 20f),
+            st(-hl + 6f, 13f, 46f, hw - 5f, hw - 10f),
+            st(-hl + 30f, 12f, 52f, hw - 1f, hw - 5f),
+            st(-hl * 0.3f, 12f, 54f, hw, hw - 3f),
+            st(hl - 24f, 12f, 54f, hw, hw - 3f),
+            st(hl - 5f, 14f, 50f, hw - 5f, hw - 10f),
+            st(hl, 18f, 44f, hw - 14f, hw - 18f)
+        ), 3.6f, 24) { _, y, _ -> if (y < 17f) hex(0xFF0B0C0D) else black }
+        // Tall, rounded passenger cabin
+        b.loft(listOf(
+            st(-l * 0.24f, 50f, 54f, hw - 4f, hw - 6f),
+            st(-l * 0.13f, 50f, 98f, hw - 4f, hw - 14f),
+            st(-l * 0.05f, 50f, 104f, hw - 4f, hw - 15f),
+            st(l * 0.28f, 50f, 104f, hw - 4f, hw - 15f),
+            st(l * 0.38f, 50f, 94f, hw - 4f, hw - 16f),
+            st(l * 0.43f, 50f, 56f, hw - 5f, hw - 8f)
+        ), 3.6f, 24) { _, y, _ -> if (y > 100f || y < 60f) black else glass }
         // Chrome grille, roof light
-        b.box(0f, 36f, -l / 2f - 1f, 44f, 20f, 4f, hex(0xFFBFC5CC))
-        b.frustum(0f, 104f, -l * 0.08f, 44f, 18f, 116f, 40f, 15f, 0f, hex(0xFF1A1A1A), hex(0xFFFFB300))
+        b.loft(listOf(
+            st(-hl - 1f, 24f, 46f, 20f, 18f),
+            st(-hl + 3f, 24f, 46f, 20f, 18f)
+        ), 4f, 12) { _, _, _ -> hex(0xFFBFC5CC) }
+        b.loft(listOf(
+            st(-l * 0.1f, 103f, 105f, 20f, 20f),
+            st(-l * 0.1f + 3f, 103f, 115f, 22f, 18f),
+            st(-l * 0.1f + 15f, 103f, 115f, 22f, 18f),
+            st(-l * 0.1f + 18f, 103f, 105f, 20f, 20f)
+        ), 4f, 14) { _, y, _ -> if (y > 110f) hex(0xFFFFB300) else hex(0xFF1A1A1A) }
         for (side in floatArrayOf(-1f, 1f)) {
-            b.ellipsoid(side * w * 0.36f, 40f, -l / 2f + 2f, 11f, 11f, 6f, hex(0xFFFFF4C2), 8, 5)
-            b.box(side * w * 0.34f, 36f, l / 2f + 1f, 20f, 10f, 4f, hex(0xFFB3141B))
-            b.box(side * (w / 2f + 5f), 58f, -l * 0.2f, 10f, 6f, 9f, black)
+            b.ellipsoid(side * hw * 0.62f, 40f, -hl + 6f, 11f, 11f, 6f, hex(0xFFFFF4C2), 8, 5)
+            b.box(side * hw * 0.62f, 40f, hl - 2f, 18f, 10f, 4f, hex(0xFFB3141B))
+            b.ellipsoid(side * (hw + 4f), 62f, -l * 0.2f, 5f, 4f, 7f, black, 6, 4)
         }
         return b.build()
     }

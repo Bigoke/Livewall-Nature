@@ -189,6 +189,52 @@ class ModelBuilder {
         return this
     }
 
+    /** One cross-section of a lofted body: at [z], spanning y0..y1, half-width wBot at the bottom and wTop at the top. */
+    class Station(val z: Float, val y0: Float, val y1: Float, val wBot: Float, val wTop: Float)
+
+    /**
+     * Smooth body swept through [st] (ordered by z). Each cross-section is a rounded rectangle
+     * (superellipse with exponent [exp]); the ends are capped. [color] picks a colour from a face's centre.
+     */
+    fun loft(st: List<Station>, exp: Float, ring: Int, cx: Float = 0f, color: (Float, Float, Float) -> Int): ModelBuilder {
+        val e = 2f / exp
+        val ux = FloatArray(ring)
+        val uy = FloatArray(ring)
+        for (i in 0 until ring) {
+            val a = i / ring.toFloat() * 6.2832f
+            val c = cos(a); val s = sin(a)
+            ux[i] = Math.copySign(Math.pow(kotlin.math.abs(c).toDouble(), e.toDouble()).toFloat(), c)
+            uy[i] = Math.copySign(Math.pow(kotlin.math.abs(s).toDouble(), e.toDouble()).toFloat(), s)
+        }
+        val rings = Array(st.size) { IntArray(ring) }
+        for ((k, s0) in st.withIndex()) for (i in 0 until ring) {
+            val f = (uy[i] + 1f) / 2f
+            val w = s0.wBot + (s0.wTop - s0.wBot) * f
+            rings[k][i] = vert(cx + ux[i] * w, s0.y0 + (s0.y1 - s0.y0) * f, s0.z)
+        }
+        for (k in 0 until st.size - 1) {
+            val a0 = st[k]; val a1 = st[k + 1]
+            val mz = (a0.z + a1.z) / 2f
+            val my = (a0.y0 + a0.y1 + a1.y0 + a1.y1) / 4f
+            for (i in 0 until ring) {
+                val j = (i + 1) % ring
+                val p0 = rings[k][i]; val p1 = rings[k][j]; val p2 = rings[k + 1][j]; val p3 = rings[k + 1][i]
+                val col = color((xs[p0] + xs[p2]) / 2f, (ys[p0] + ys[p1] + ys[p2] + ys[p3]) / 4f, mz)
+                addTri(p0, p1, p2, col, cx, my, mz)
+                addTri(p0, p2, p3, col, cx, my, mz)
+            }
+        }
+        // End caps, fanned from the middle of the first and last sections
+        for ((k, dir) in listOf(0 to -1f, st.size - 1 to 1f)) {
+            val s0 = st[k]
+            val my = (s0.y0 + s0.y1) / 2f
+            val centre = vert(cx, my, s0.z + dir * 0.5f)
+            val col = color(cx, my, s0.z)
+            for (i in 0 until ring) addTri(rings[k][i], rings[k][(i + 1) % ring], centre, col, cx, my, s0.z - dir * 5f)
+        }
+        return this
+    }
+
     /** Axis-aligned box with flat faces. */
     fun box(cx: Float, cy: Float, cz: Float, sx: Float, sy: Float, sz: Float, color: Int, topColor: Int = color): ModelBuilder =
         frustum(cx, cy - sy / 2f, cz, sx, sz, cy + sy / 2f, sx, sz, 0f, color, topColor)

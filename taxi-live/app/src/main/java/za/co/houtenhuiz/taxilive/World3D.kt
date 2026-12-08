@@ -320,30 +320,54 @@ object Models3D {
         b.build()
     }
 
-    private fun wheels(b: ModelBuilder, w: Float, zs: FloatArray, r: Float = 17f) {
+    private fun st(z: Float, y0: Float, y1: Float, wb: Float, wt: Float) = ModelBuilder.Station(z, y0, y1, wb, wt)
+
+    private fun wheels(b: ModelBuilder, w: Float, zs: FloatArray, r: Float = 17f, inset: Float = 8f) {
         for (z in zs) for (side in floatArrayOf(-1f, 1f)) {
-            val x0 = side * (w / 2f - 6f)
-            b.tube(x0, r, z, x0 + side * 12f, r, z, r, r, tyre, 8)
+            val x0 = side * (w / 2f - inset - 10f)
+            b.tube(x0, r, z, x0 + side * 12f, r, z, r, r, tyre, 10)
+            b.tube(x0 + side * 11f, r, z, x0 + side * 12.5f, r, z, r * 0.55f, r * 0.55f, hex(0xFFB9BEC4), 8)
         }
     }
 
-    private fun lights(b: ModelBuilder, w: Float, l: Float, y: Float) {
+    private fun darker(c: Int, k: Float) = lerpColor(c, hex(0xFF000000), k)
+
+    /** Saloon: rounded lower body and a glass cabin with a painted roof. */
+    private fun sedan(b: ModelBuilder, color: Int, w: Float, l: Float, roofColor: Int = color) {
+        val hw = w / 2f
+        val hl = l / 2f
+        wheels(b, w, floatArrayOf(-l * 0.3f, l * 0.31f))
+        val trim = darker(color, 0.55f)
+        b.loft(listOf(
+            st(-hl, 16f, 34f, hw - 14f, hw - 18f),
+            st(-hl + 5f, 12f, 38f, hw - 4f, hw - 8f),
+            st(-hl + 22f, 11f, 42f, hw - 1f, hw - 4f),
+            st(-hl * 0.45f, 11f, 45f, hw, hw - 2f),
+            st(hl * 0.3f, 11f, 46f, hw, hw - 2f),
+            st(hl - 22f, 12f, 46f, hw - 1f, hw - 4f),
+            st(hl - 5f, 13f, 43f, hw - 4f, hw - 8f),
+            st(hl, 17f, 39f, hw - 13f, hw - 17f)
+        ), 4.5f, 22) { _, y, _ -> if (y < 17f) trim else color }
+        val roofY = 72f
+        b.loft(listOf(
+            st(-l * 0.25f, 43f, 46f, hw - 4f, hw - 6f),
+            st(-l * 0.12f, 43f, roofY - 3f, hw - 4f, hw - 13f),
+            st(-l * 0.04f, 43f, roofY + 1f, hw - 4f, hw - 13f),
+            st(l * 0.2f, 43f, roofY + 1f, hw - 4f, hw - 13f),
+            st(l * 0.3f, 43f, roofY - 3f, hw - 4f, hw - 14f),
+            st(l * 0.39f, 43f, 47f, hw - 4f, hw - 7f)
+        ), 5f, 22) { _, y, _ -> if (y > roofY - 4f) roofColor else glass }
         for (side in floatArrayOf(-1f, 1f)) {
-            b.box(side * w * 0.32f, y, -l / 2f - 1f, 22f, 9f, 4f, hex(0xFFFFF4C2))
-            b.box(side * w * 0.32f, y + 2f, l / 2f + 1f, 22f, 9f, 4f, hex(0xFFB3141B))
+            b.ellipsoid(side * hw * 0.62f, 32f, -hl + 6f, 12f, 6f, 5f, hex(0xFFFFF4C2), 8, 4)
+            b.box(side * hw * 0.64f, 36f, hl - 4f, 20f, 8f, 6f, hex(0xFFB3141B))
+            b.ellipsoid(side * (hw + 3f), 50f, -l * 0.17f, 5f, 4f, 7f, darker(color, 0.2f), 6, 4)
         }
+        b.box(0f, 22f, -hl + 1f, w * 0.42f, 8f, 4f, trim)
     }
 
     private fun car(color: Int): Model {
-        val w = VType.CAR.w; val l = VType.CAR.l
         val b = ModelBuilder()
-        wheels(b, w, floatArrayOf(-l * 0.3f, l * 0.3f))
-        b.box(0f, 27f, 0f, w, 30f, l, lerpColor(color, hex(0xFF000000), 0.15f), color)
-        b.box(0f, 45f, -l * 0.3f, w - 6f, 8f, l * 0.36f, color)
-        b.box(0f, 45f, l * 0.36f, w - 6f, 8f, l * 0.24f, color)
-        b.frustum(0f, 41f, l * 0.04f, w - 8f, l * 0.46f, 76f, w - 26f, l * 0.28f, l * 0.03f, glass, color)
-        for (side in floatArrayOf(-1f, 1f)) b.box(side * (w / 2f + 5f), 50f, -l * 0.1f, 10f, 6f, 9f, lerpColor(color, hex(0xFF000000), 0.3f))
-        lights(b, w, l, 30f)
+        sedan(b, color, VType.CAR.w, VType.CAR.l)
         return b.build()
     }
 
@@ -351,55 +375,102 @@ object Models3D {
         val yellow = hex(0xFFFFC21A)
         val w = VType.TAXI.w; val l = VType.TAXI.l
         val b = ModelBuilder()
-        wheels(b, w, floatArrayOf(-l * 0.3f, l * 0.3f))
-        b.box(0f, 27f, 0f, w, 30f, l, hex(0xFFE0A800), yellow)
-        b.box(0f, 45f, -l * 0.3f, w - 6f, 8f, l * 0.36f, yellow)
-        b.box(0f, 45f, l * 0.36f, w - 6f, 8f, l * 0.24f, yellow)
-        b.frustum(0f, 41f, l * 0.04f, w - 8f, l * 0.46f, 76f, w - 26f, l * 0.28f, l * 0.03f, glass, yellow)
+        sedan(b, yellow, w, l)
         // Checker band on the doors
         for (side in floatArrayOf(-1f, 1f)) {
             var z = -l * 0.16f
             var k = 0
             while (z < l * 0.24f) {
-                b.box(side * (w / 2f + 0.8f), 32f, z + 5f, 2f, 9f, 10f, if (k % 2 == 0) hex(0xFF111111) else hex(0xFFF8F8F2))
-                b.box(side * (w / 2f + 0.8f), 23f, z + 5f, 2f, 9f, 10f, if (k % 2 == 0) hex(0xFFF8F8F2) else hex(0xFF111111))
+                b.box(side * (w / 2f + 0.6f), 33f, z + 5f, 2f, 8f, 10f, if (k % 2 == 0) hex(0xFF111111) else hex(0xFFF8F8F2))
+                b.box(side * (w / 2f + 0.6f), 25f, z + 5f, 2f, 8f, 10f, if (k % 2 == 0) hex(0xFFF8F8F2) else hex(0xFF111111))
                 z += 10f
                 k++
             }
-            b.box(side * (w / 2f + 5f), 50f, -l * 0.1f, 10f, 6f, 9f, hex(0xFFB88A00))
         }
         // Roof sign
-        b.frustum(0f, 76f, l * 0.07f, 50f, 24f, 92f, 44f, 20f, 0f, hex(0xFF1A1A1A), hex(0xFFFFE066))
-        lights(b, w, l, 30f)
+        b.loft(listOf(
+            st(-12f + l * 0.07f, 72f, 74f, 22f, 22f),
+            st(-10f + l * 0.07f, 72f, 88f, 24f, 20f),
+            st(10f + l * 0.07f, 72f, 88f, 24f, 20f),
+            st(12f + l * 0.07f, 72f, 74f, 22f, 22f)
+        ), 4f, 14) { _, y, _ -> if (y > 84f) hex(0xFFFFE066) else hex(0xFF1A1A1A) }
         return b.build()
+    }
+
+    /** Toyota-Quantum-style minibus shape: sloped nose, long glasshouse, rounded roof. */
+    private fun van(b: ModelBuilder, body: Int, stripe: Int, w: Float, l: Float) {
+        val hw = w / 2f
+        val hl = l / 2f
+        wheels(b, w, floatArrayOf(-l * 0.31f, l * 0.32f), 18f, 7f)
+        val trim = darker(body, 0.6f)
+        b.loft(listOf(
+            st(-hl, 18f, 44f, hw - 12f, hw - 14f),
+            st(-hl + 6f, 14f, 58f, hw - 3f, hw - 6f),
+            st(-hl + 22f, 13f, 74f, hw, hw - 5f),
+            st(-hl + 52f, 13f, 116f, hw, hw - 6f),
+            st(-hl + 72f, 13f, 122f, hw, hw - 6f),
+            st(hl - 14f, 13f, 122f, hw, hw - 6f),
+            st(hl - 3f, 14f, 118f, hw - 3f, hw - 9f),
+            st(hl, 18f, 110f, hw - 9f, hw - 14f)
+        ), 5f, 24) { _, y, z ->
+            when {
+                y < 18f -> trim
+                z < -hl + 50f && y > 72f && y < 114f -> glass        // windscreen
+                z >= -hl + 50f && z < hl - 6f && y > 76f && y < 110f -> glass
+                y > 34f && y < 44f -> stripe
+                else -> body
+            }
+        }
+        for (side in floatArrayOf(-1f, 1f)) {
+            b.ellipsoid(side * hw * 0.62f, 40f, -hl + 4f, 12f, 7f, 5f, hex(0xFFFFF4C2), 8, 4)
+            b.box(side * hw * 0.8f, 50f, hl + 1f, 12f, 22f, 4f, hex(0xFFB3141B))
+            b.ellipsoid(side * (hw + 4f), 84f, -hl + 40f, 4f, 9f, 6f, trim, 6, 4)
+        }
     }
 
     private fun minibus(stripe: Int): Model {
         val w = VType.MINIBUS.w; val l = VType.MINIBUS.l
-        val white = hex(0xFFF2F2EE)
         val b = ModelBuilder()
-        wheels(b, w, floatArrayOf(-l * 0.32f, l * 0.32f), 18f)
-        b.box(0f, 62f, 0f, w, 96f, l, hex(0xFFD8D8D2), white)
-        b.box(0f, 80f, l * 0.05f, w + 2f, 26f, l * 0.72f, glass)
-        b.box(0f, 78f, -l / 2f - 1f, w - 16f, 30f, 3f, glass)
-        b.box(0f, 34f, l * 0.05f, w + 2f, 8f, l * 0.8f, stripe)
+        van(b, hex(0xFFF2F2EE), stripe, w, l)
         // Roof rack with luggage
-        b.box(0f, 112f, l * 0.05f, w * 0.75f, 3f, l * 0.6f, hex(0xFF8A8A8A))
-        b.box(-w * 0.12f, 122f, -l * 0.04f, w * 0.34f, 18f, l * 0.16f, stripe)
-        b.box(w * 0.15f, 120f, l * 0.18f, w * 0.3f, 14f, l * 0.14f, hex(0xFF5D4037))
-        lights(b, w, l, 30f)
+        b.box(0f, 125f, l * 0.05f, w * 0.72f, 3f, l * 0.6f, hex(0xFF8A8A8A))
+        b.box(-w * 0.12f, 135f, -l * 0.04f, w * 0.34f, 18f, l * 0.16f, stripe)
+        b.box(w * 0.15f, 133f, l * 0.18f, w * 0.3f, 14f, l * 0.14f, hex(0xFF5D4037))
         return b.build()
     }
 
     private fun truck(color: Int): Model {
         val w = VType.TRUCK.w; val l = VType.TRUCK.l
+        val hw = w / 2f
         val b = ModelBuilder()
-        wheels(b, w, floatArrayOf(-l * 0.38f, l * 0.18f, l * 0.3f, l * 0.42f), 20f)
-        b.box(0f, 66f, -l / 2f + 55f, w - 6f, 104f, 110f, lerpColor(color, hex(0xFF000000), 0.15f), color)
-        b.box(0f, 92f, -l / 2f - 1f, w - 22f, 34f, 4f, glass)
-        b.box(0f, 96f, 60f, w + 4f, 150f, l - 128f, hex(0xFFC5C8CC), hex(0xFFD6D9DC))
+        wheels(b, w, floatArrayOf(-l * 0.38f, l * 0.18f, l * 0.3f, l * 0.42f), 20f, 6f)
+        val c0 = -l / 2f
+        // Rounded cab
+        b.loft(listOf(
+            st(c0, 22f, 70f, hw - 10f, hw - 12f),
+            st(c0 + 5f, 18f, 104f, hw - 3f, hw - 8f),
+            st(c0 + 20f, 18f, 120f, hw - 2f, hw - 10f),
+            st(c0 + 104f, 18f, 122f, hw - 2f, hw - 10f),
+            st(c0 + 110f, 18f, 116f, hw - 4f, hw - 12f)
+        ), 5f, 22) { _, y, z ->
+            when {
+                y < 26f -> darker(color, 0.6f)
+                z < c0 + 14f && y > 76f && y < 112f -> glass
+                z >= c0 + 14f && z < c0 + 60f && y > 78f && y < 108f -> glass
+                else -> color
+            }
+        }
+        b.box(0f, 40f, c0 + 2f, w * 0.5f, 22f, 4f, hex(0xFF3A3D42))
+        for (side in floatArrayOf(-1f, 1f)) b.ellipsoid(side * hw * 0.66f, 40f, c0 + 3f, 11f, 7f, 5f, hex(0xFFFFF4C2), 8, 4)
+        // Cargo box with slightly rounded edges
+        b.loft(listOf(
+            st(c0 + 118f, 24f, 168f, hw + 1f, hw + 1f),
+            st(c0 + 122f, 22f, 172f, hw + 3f, hw + 3f),
+            st(l / 2f - 4f, 22f, 172f, hw + 3f, hw + 3f),
+            st(l / 2f, 24f, 168f, hw + 1f, hw + 1f)
+        ), 9f, 22) { _, y, _ -> if (y > 168f) hex(0xFFD6D9DC) else hex(0xFFC5C8CC) }
         b.box(0f, 20f, 60f, w - 20f, 10f, l - 140f, hex(0xFF333333))
-        lights(b, w, l, 30f)
+        for (side in floatArrayOf(-1f, 1f)) b.box(side * hw * 0.7f, 34f, l / 2f + 1f, 14f, 10f, 4f, hex(0xFFB3141B))
         return b.build()
     }
 
