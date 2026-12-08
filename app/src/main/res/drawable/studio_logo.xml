@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Houtenhuiz Development Studio mark: white H/X outline on black.
+     Replace the paths with the studio's master artwork if needed. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp" android:height="64dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#000000"
+        android:pathData="M22,0 H86 A22,22 0 0 1 108,22 V86 A22,22 0 0 1 86,108 H22 A22,22 0 0 1 0,86 V22 A22,22 0 0 1 22,0 Z" />
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="3" android:strokeLineJoin="round" android:fillColor="#00000000"
+        android:pathData="M28,26 H40 V82 H28 Z M68,26 H80 V82 H68 Z M40,26 L54,48 L68,26 M40,82 L54,60 L68,82 M40,48 H47.5 M60.5,48 H68 M40,60 H47.5 M60.5,60 H68" />
+</vector>
